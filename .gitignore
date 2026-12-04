@@ -1,0 +1,4 @@
+node_modules/
+*.tgz
+*.msg-edit-bak
+*.msg-edit-tmp

@@ -1,0 +1,21 @@
+{
+  "name": "dsh-msg-edit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "会话界面加「撤回」（用户消息）与「编辑」（助手正文/思考），并改写 DSH 会话日志。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}
