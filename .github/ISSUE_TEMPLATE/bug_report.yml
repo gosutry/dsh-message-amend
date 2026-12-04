@@ -1,0 +1,49 @@
+name: 问题反馈
+description: 按钮没出现、点击没反应、日志没改对
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        反馈前先确认：**不要贴真实会话日志、对话全文或密钥**。
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      placeholder: 点了「编辑思考」，提示找不到这条消息
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 在 DSH Web 里打开一条有思考块的回复
+        2. 点「编辑思考」改两个字
+        3. 重启 DSH 后内容没变
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 环境
+      description: DSH 版本、插件版本（package.json 里的 version）、跑的是 Web 界面还是命令行
+      placeholder: DSH x.y.z / dsh-msg-edit 0.1.0 / Web 界面
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错或 dry 报告
+      description: 优先给 --dry 的输出或控制台报错原文；贴之前把会话 ID 和正文删掉
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: 自检
+      options:
+        - label: 我确认以上内容不含真实对话、会话 ID 或密钥
+          required: true
