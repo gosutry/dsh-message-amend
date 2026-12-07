@@ -31,6 +31,27 @@ DSH Web 会话编辑：改写用户正文、助手正文、助手思考、对话
 
 `kind`：`user` / `assistant` / `image`；思考用 `field:'reasoning'`，正文 `'text'`，换图 `'replace'`。找不到 404，会话运行中 409。
 
+### 诊断字段 `diag`
+
+`/edit` 成功的回执里带一个 `diag` 对象，用来确认这次改写有没有真的进到「模型读的那份历史」。它**只在内存里、只出现在这一次响应里**：不写文件，重启清空，事后取不到。
+
+```json
+"diag": {
+  "at": 1796663855722,
+  "targets": 2,
+  "same": false,
+  "store": { "changed": 1, "bump": { "ok": true, "generation": 1 },
+             "derived": { "wanted": 1, "hits": [true] } },
+  "agent": { "changed": 1, "bump": { "ok": true, "generation": 4 },
+             "derived": { "wanted": 1, "hits": [true] } }
+}
+```
+
+- `targets`：改到了几份 Session。同一个会话可能同时有两份活着的实例——会话仓库里一份，正在跑的 agent 手里一份；只改到一份，模型下一轮仍会用另一份的旧历史。
+- `same`：两份是不是同一个对象。`true` 时只有一份，`store` / `agent` 里只会出现一个。
+- `store` / `agent`：各自的 `changed`（换了几条事件）、`bump`（有没有把派生缓存版本号加一）、`derived`（改完立刻重新派生一次，`hits:[true]` 表示该份历史里已经是新文本）。
+- `bump.ok=false`：拿不到 `surfaceManager._state.contentGeneration`，通常意味着 DSH 内部结构变了。
+
 ## 边界
 
 - 保存后该条显示为纯文本，刷新或切会话恢复富文本，内容不变

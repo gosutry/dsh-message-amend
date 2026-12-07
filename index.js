@@ -208,24 +208,76 @@ function deepFreezeAll(value) {
 // 写完盘之后，把同一个会话在内存里的历史也换成新内容，并清掉快照缓存。
 // 少了这一步，切走再回来时客户端拿到的是内存里的旧文本（磁盘却是新的）。
 function syncLiveSession(ctx, id, freshEvents) {
+  // 同一个会话 id 可能同时存在两个活着的 Session 实例：会话仓库里的那份，
+  // 和正在跑的 agent 自己持有的那份。只改仓库那份，agent 下一次请求仍然用它的旧历史。
   const sessions = Reflect.get(ctx, 'sessions');
   const live = sessions && typeof sessions.get === 'function' ? sessions.get(id) : undefined;
-  if (!live || !Array.isArray(live.log)) return 0;
+  const agents = Reflect.get(ctx, 'agents');
+  const agent = agents && typeof agents.get === 'function' ? agents.get(id) : undefined;
+  const owned = agent && agent.session;
+  const targets = [];
+  if (live && Array.isArray(live.log)) targets.push(live);
+  if (owned && Array.isArray(owned.log) && owned !== live) targets.push(owned);
+  if (!targets.length) return 0;
+
   const bySeq = new Map();
   for (const e of freshEvents) if (e && Number.isInteger(e.seq)) bySeq.set(e.seq, e);
-  let changed = 0;
-  for (let i = 0; i < live.log.length; i++) {
-    const old = live.log[i];
-    if (!old || !Number.isInteger(old.seq)) continue;
-    const ne = bySeq.get(old.seq);
-    if (!ne) continue;
-    if (JSON.stringify(old) === JSON.stringify(ne)) continue;
-    live.log[i] = deepFreezeAll(ne);
-    changed++;
+  let total = 0;
+  const diag = { targets: targets.length, same: owned === live, store: null, agent: null };
+  for (let ti = 0; ti < targets.length; ti++) {
+    const target = targets[ti];
+    let changed = 0;
+    const changedSeqs = [];
+    for (let i = 0; i < target.log.length; i++) {
+      const old = target.log[i];
+      if (!old || !Number.isInteger(old.seq)) continue;
+      const ne = bySeq.get(old.seq);
+      if (!ne) continue;
+      if (JSON.stringify(old) === JSON.stringify(ne)) continue;
+      target.log[i] = deepFreezeAll(JSON.parse(JSON.stringify(ne)));
+      changedSeqs.push(old.seq);
+      changed++;
+    }
+    if (!changed) continue;
+    target.eventsSnapshot = void 0;
+    const bump = invalidateDerivedHistory(target);
+    const probe = probeDerived(target, freshEvents, changedSeqs);
+    const slot = ti === 0 && owned !== live ? 'store' : (target === owned ? 'agent' : 'store');
+    diag[slot] = { changed, bump, derived: probe };
+    total += changed;
   }
-  if (changed) live.eventsSnapshot = void 0;
-  return changed;
+  DIAG.last = { at: Date.now(), ...diag };
+  return total;
 }
+
+
+function invalidateDerivedHistory(live) {
+  const surface = Reflect.get(live, 'surfaceManager');
+  const state = surface && Reflect.get(surface, '_state');
+  if (state && Number.isInteger(state.contentGeneration)) { state.contentGeneration += 1; return { ok: true, generation: state.contentGeneration }; }
+  return { ok: false, reason: surface ? 'no _state.contentGeneration' : 'no surfaceManager' };
+}
+
+function probeDerived(live, freshEvents, seqs) {
+  try {
+    if (typeof live.deriveMessages !== 'function') return { error: 'no deriveMessages' };
+    const messages = live.deriveMessages();
+    const texts = [];
+    for (const m of messages) for (const b of (m.content || [])) {
+      if (b && b.type === 'reasoning' && typeof b.text === 'string') texts.push(b.text);
+    }
+    const wanted = [];
+    for (const e of freshEvents) {
+      if (!e || seqs.indexOf(e.seq) < 0 || e.type !== 'assistant/message') continue;
+      for (const b of ((e.data && e.data.message && e.data.message.content) || [])) {
+        if (b && b.type === 'reasoning' && typeof b.text === 'string') wanted.push(b.text);
+      }
+    }
+    return { wanted: wanted.length, hits: wanted.map((w) => texts.some((t) => t === w)) };
+  } catch (err) { return { error: String((err && err.message) || err) }; }
+}
+
+export const DIAG = { last: null };
 
 // 最近一次保存的「保存前内容」，给「还原」键用来撤销已保存的修改。
 // 只放内存，不落盘（插件约定不写备份），重启或热载后自然清空。
@@ -675,7 +727,7 @@ export function apply(ctx) {
             const done = await commitLog(ctx, hit.session, hit.file, hit.events);
             if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, ii));
             else if (!UNDO.has(undoKey(hit.session, hit.seq, ii))) UNDO.set(undoKey(hit.session, hit.seq, ii), { text: before, kind: 'user', field: 'text', via: 'inbox', messageSeq: syncSeq >= 0 ? syncSeq : undefined, blockIndex: ii, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
-            return send(res, 200, { ok: true, ...reportInbox, events: done.count, direct: !!done.direct, needRestart: true });
+            return send(res, 200, { ok: true, ...reportInbox, events: done.count, direct: !!done.direct, needRestart: true, diag: DIAG.last });
           }
 
           let target = null;
@@ -737,7 +789,7 @@ export function apply(ctx) {
             if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, restorable.blockIndex));
             else if (!UNDO.has(undoKey(hit.session, hit.seq, restorable.blockIndex))) UNDO.set(undoKey(hit.session, hit.seq, restorable.blockIndex), { ...restorable, session: hit.session, seq: hit.seq, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
           }
-          return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, needRestart: true });
+          return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, needRestart: true, diag: DIAG.last });
         }
         return send(res, 404, { ok: false, error: smsg(null, 'noRoute', url.pathname) });
       } catch (e) {
