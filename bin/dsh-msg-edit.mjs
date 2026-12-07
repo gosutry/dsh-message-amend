@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// dsh-msg-edit：DSH 会话日志改写器（撤回=截断到某条用户消息之前；编辑=改某条助手消息的正文/思考）
+// dsh-msg-edit：DSH 会话日志改写器（编辑=改某条助手消息的正文/思考；撤回已移除）
 // 只操作 session.v4.jsonl.zstd，先写临时文件再原子替换；--dry 只报告不改。
 import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,10 +33,13 @@ function readEvents(file) {
   return { events, trailingNewline: tail === '' };
 }
 
+// 与 DSH 的物理编码一致：第 1 帧只装题头一行，事件另起帧。
 function writeEvents(file, events) {
-  const body = events.map(e => JSON.stringify(e)).join('\n') + '\n';
+  if (!events.length || events[0].type !== 'session') throw new Error('日志第一条必须是 session 题头，已放弃写入');
+  const headerFrame = zstdCompressSync(Buffer.from(JSON.stringify(events[0]) + '\n', 'utf8'));
+  const body = events.slice(1).map(e => JSON.stringify(e) + '\n').join('');
   const tmp = file + '.msg-edit-tmp';
-  writeFileSync(tmp, zstdCompressSync(Buffer.from(body, 'utf8')));
+  writeFileSync(tmp, body === '' ? headerFrame : Buffer.concat([headerFrame, zstdCompressSync(Buffer.from(body, 'utf8'))]));
   renameSync(tmp, file);
 }
 
@@ -57,36 +60,6 @@ function listSessions() {
       } catch (e) { console.log(id + '\t' + ws + '\t解析失败：' + e.message); }
     }
   }
-}
-
-function cmdRewind() {
-  const id = arg('session');
-  if (!id) throw new Error('要 --session <id>');
-  const { dir, file } = findSession(id);
-  const { events } = readEvents(file);
-  const atSeq = arg('at-seq') ? Number(arg('at-seq')) : null;
-  const atText = arg('before-text');
-  let cut = -1;
-  if (atSeq !== null) cut = atSeq;
-  else if (atText) {
-    const u = events.find(e => e.type === 'user/message' && norm(textOf(e.data)).includes(norm(atText)));
-    if (!u) throw new Error('没有匹配到这条用户消息：' + atText);
-    cut = u.seq;
-  } else throw new Error('要 --at-seq 或 --before-text');
-  const keep = events.filter(e => e.type === 'session' || e.seq === undefined || e.seq < cut);
-  const report = {
-    session: id, dir, cutAtSeq: cut,
-    before: { events: events.length, users: events.filter(e => e.type === 'user/message').length },
-    after: { events: keep.length, users: keep.filter(e => e.type === 'user/message').length },
-    droppedTypes: [...new Set(events.filter(e => e.seq >= cut).map(e => e.type))],
-  };
-  console.log(JSON.stringify(report, null, 1));
-  if (flag('dry')) { console.log('[dry] 未写入'); return; }
-  // 拆行前先确认 seq 连续，避免写出坏日志
-  const seqs = keep.filter(e => e.seq !== undefined).map(e => e.seq);
-  if (seqs.some((s, i) => s !== i)) throw new Error('截断后 seq 不连续，放弃写入');
-  writeEvents(file, keep);
-  console.log('已写入：' + file);
 }
 
 function cmdEdit() {
@@ -126,7 +99,6 @@ const cmd = process.argv[2];
 try {
   if (cmd === 'list') listSessions();
   else if (cmd === 'msgs') cmdMsgs();
-  else if (cmd === 'rewind') cmdRewind();
   else if (cmd === 'edit') cmdEdit();
-  else { console.error('用法：dsh-msg-edit list | msgs --session <id> | rewind --session <id> (--at-seq N | --before-text "...") [--dry] | edit --session <id> --seq N --field content|reasoning --text "..." [--dry]'); process.exit(2); }
+  else { console.error('用法：dsh-msg-edit list | msgs --session <id> | edit --session <id> --seq N --field content|reasoning --text "..." [--dry]'); process.exit(2); }
 } catch (e) { console.error('失败：' + (e && e.message ? e.message : e)); process.exit(1); }

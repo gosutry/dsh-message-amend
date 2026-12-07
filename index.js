@@ -1,12 +1,12 @@
-// dsh-msg-edit 宿主半：给客户端提供「撤回 / 编辑」两个接口，实际改写 session.v4.jsonl.zstd。
-// 安全约定：写前先备份 .msg-edit-bak，干跑接口只报告不写；改写后需要重启 DSH 才生效。
-import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, copyFileSync, statSync } from 'node:fs';
+// dsh-msg-edit 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容；撤回已移除。
+// 安全约定：不写备份；干跑只报告；写入必须拿 DSH 的写租约、写完用只读句柄回验、失败原样回滚。
+import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 const PREFIX = '/dsh-msg-edit';
 export const name = 'dsh-msg-edit';
-export const inject = ['webServer', 'connection', 'sessions'];
+export const inject = ['webServer', 'connection', 'sessions', 'sessionPersistence', 'attachments', 'agents'];
 
 const HOME = process.env.DSH_HOME || join(process.env.HOME || '/root', '.dsh');
 
@@ -24,63 +24,367 @@ function findFile(id) {
 
 function readEvents(file) {
   const text = zstdDecompressSync(readFileSync(file)).toString('utf8');
-  const lines = text.split('\n').filter(Boolean);
-  return lines.map((l) => JSON.parse(l));
+  return text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
-function writeEvents(file, events) {
-  const body = events.map((e) => JSON.stringify(e)).join('\n') + '\n';
-  if (!existsSync(file + '.msg-edit-bak')) copyFileSync(file, file + '.msg-edit-bak');
+// 物理编码必须与 DSH 一致：第 1 帧只装题头一行，之后的事件另起帧。
+export function encodeLog(events) {
+  if (!Array.isArray(events) || events.length === 0) throw new Error('日志为空');
+  if (!events[0] || events[0].type !== 'session') throw new Error('日志第一条必须是 session 题头，已放弃写入');
+  const headerFrame = zstdCompressSync(Buffer.from(JSON.stringify(events[0]) + '\n', 'utf8'));
+  const body = events.slice(1).map((e) => JSON.stringify(e) + '\n').join('');
+  if (body === '') return headerFrame;
+  return Buffer.concat([headerFrame, zstdCompressSync(Buffer.from(body, 'utf8'))]);
+}
+
+function writeBytes(file, bytes) {
   const tmp = file + '.msg-edit-tmp';
-  writeFileSync(tmp, zstdCompressSync(Buffer.from(body, 'utf8')));
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, file);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const textOf = (m) => (m && Array.isArray(m.content) ? m.content.filter((b) => b.type === 'text').map((b) => b.text).join('') : '');
+const basename = (p) => { const s = String(p || ''); const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')); return i < 0 ? s : s.slice(i + 1); };
 
-function listSessions() {
-  const root = sessionsRoot();
-  if (!existsSync(root)) return [];
-  const out = [];
-  for (const ws of readdirSync(root)) {
-    for (const id of readdirSync(join(root, ws))) {
-      const f = join(root, ws, id, 'session.v4.jsonl.zstd');
-      if (!existsSync(f)) continue;
-      out.push({ id, ws, file: f, size: statSync(f).size, mtime: statSync(f).mtimeMs });
-    }
+const KINDS = {
+  user:      { type: 'user/message',      blocks: (e) => e.data.content,          text: (e) => textOf(e.data) },
+  assistant: { type: 'assistant/message', blocks: (e) => e.data.message.content,  text: (e) => textOf(e.data.message) },
+  tool:      { type: 'tool/result',       blocks: (e) => e.data.message.content,  text: (e) => textOf(e.data.message) },
+  image:     { type: 'user/message',      blocks: (e) => e.data.content,          text: (e) => textOf(e.data) },
+};
+
+function storeOf(ctx) { const sp = Reflect.get(ctx, 'sessionPersistence'); return sp && typeof sp.open === 'function' ? sp : null; }
+function liveSessions(ctx) { const s = Reflect.get(ctx, 'sessions'); return s && typeof s.list === 'function' ? s.list().map((x) => ({ id: x.id })) : []; }
+function isRunning(ctx, id) { const a = Reflect.get(ctx, 'agents'); const g = a && typeof a.get === 'function' ? a.get(id) : undefined; return !!(g && g.status === 'running'); }
+function reasoningText(e) { return ((e.data && e.data.message && e.data.message.content) || []).filter((b) => b.type === 'reasoning').map((b) => b.text).join(''); }
+
+function deepFreezeAll(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreezeAll(value[key]);
   }
-  return out.sort((a, b) => b.mtime - a.mtime);
+  return value;
 }
 
-// 在会话里按文本找一条消息：kind=user 找用户消息；kind=assistant 找助手消息（可限定第 n 条）
-function locate(sessionId, kind, text, nth) {
-  const hit = sessionId ? { file: findFile(sessionId)?.file, ws: findFile(sessionId)?.ws } : null;
-  const candidates = hit && hit.file ? [hit] : listSessions();
-  const want = norm(text);
-  for (const c of candidates) {
-    if (!c || !c.file) continue;
-    const events = readEvents(c.file);
-    const matches = events.filter((e) => {
-      if (kind === 'user' && e.type !== 'user/message') return false;
-      if (kind === 'assistant' && e.type !== 'assistant/message') return false;
-      const body = kind === 'user' ? textOf(e.data) : textOf(e.data.message);
-      return norm(body).includes(want);
-    });
-    if (matches.length) {
-      const pick = matches[Math.min(nth || 0, matches.length - 1)];
-      return { session: c.id ?? sessionId, ws: c.ws, file: c.file, events, seq: pick.seq, event: pick, matches: matches.map((m) => m.seq) };
+// 写完盘之后，把同一个会话在内存里的历史也换成新内容，并清掉快照缓存。
+// 少了这一步，切走再回来时客户端拿到的是内存里的旧文本（磁盘却是新的）。
+function syncLiveSession(ctx, id, freshEvents) {
+  const sessions = Reflect.get(ctx, 'sessions');
+  const live = sessions && typeof sessions.get === 'function' ? sessions.get(id) : undefined;
+  if (!live || !Array.isArray(live.log)) return 0;
+  const bySeq = new Map();
+  for (const e of freshEvents) if (e && Number.isInteger(e.seq)) bySeq.set(e.seq, e);
+  let changed = 0;
+  for (let i = 0; i < live.log.length; i++) {
+    const old = live.log[i];
+    if (!old || !Number.isInteger(old.seq)) continue;
+    const ne = bySeq.get(old.seq);
+    if (!ne) continue;
+    if (JSON.stringify(old) === JSON.stringify(ne)) continue;
+    live.log[i] = deepFreezeAll(ne);
+    changed++;
+  }
+  if (changed) live.eventsSnapshot = void 0;
+  return changed;
+}
+
+// 最近一次保存的「保存前内容」，给「还原」键用来撤销已保存的修改。
+// 只放内存，不落盘（插件约定不写备份），重启或热载后自然清空。
+export const UNDO = new Map();
+function undoKey(session, seq, blockIndex) {
+  return [session, seq, Number.isInteger(blockIndex) ? blockIndex : 0].join('|');
+}
+// 还原点绑定在“记下它时的会话末尾”。之后会话一旦又往前走（用户发了消息），
+// 这份旧还原点就作废——还原不该跨过用户后来发出的消息。
+export function undoFor(session, seq, blockIndex, lastSeq) {
+  const k = undoKey(session, seq, blockIndex);
+  const u = UNDO.get(k);
+  if (!u) return {};
+  if (Number.isInteger(u.anchorSeq) && Number.isInteger(lastSeq) && u.anchorSeq !== lastSeq) {
+    UNDO.delete(k);
+    return {};
+  }
+  return { undo: u.text, undoVia: u.via, undoMessageSeq: u.messageSeq, undoField: u.field };
+}
+
+// 写一笔事务：能拿到写租约就拿，拿不到就直接原子改写；写完自己解压回读验条数，
+// 再让 DSH 自己读一遍（打不开这条会话时跳过），任何一步不对就原样写回。
+export async function commitLog(ctx, id, file, events) {
+  const sp = storeOf(ctx);
+  const before = readFileSync(file);
+  let lease = null;
+  if (sp) { try { lease = await sp.open(id, 'write'); } catch { lease = null; } }
+  try {
+    writeBytes(file, encodeLog(events));
+    const back = readEvents(file);
+    if (back.length !== events.length || !back[0] || back[0].type !== 'session') {
+      throw new Error('回验失败：写后读回 ' + back.length + ' 条，期望 ' + events.length + ' 条');
+    }
+    if (sp) {
+      try {
+        const reader = await sp.open(id, 'read');
+        let got = -1;
+        try { got = (await reader.read()).events.length; } finally { try { await reader.close(); } catch {} }
+        if (got !== events.length - 1) throw new Error('回验失败：DSH 读回 ' + got + ' 条，期望 ' + (events.length - 1) + ' 条');
+      } catch (e) {
+        if (/回验失败/.test(String(e && e.message ? e.message : e))) throw e;
+        // 会话不在活动列表里时 DSH 打不开，跳过这一步
+      }
+    }
+    // 磁盘已经对了，再把运行时内存里的同一条历史换成新内容，切会话回来才不会看到旧文本。
+    syncLiveSession(ctx, id, back);
+    return { count: events.length - 1, direct: !lease };
+  } catch (e) {
+    try { writeBytes(file, before); } catch (e2) { throw new Error('写入失败且回滚也失败：' + (e2 && e2.message ? e2.message : e2)); }
+    throw e;
+  } finally { if (lease) { try { await lease.close(); } catch {} } }
+}
+
+// —— 按位置定位（首选）。界面上的消息顺序与日志里的事件顺序一致，
+//    所以「第几轮 + 本轮第几条」比拿渲染后的文字去比可靠：代码块会被插入
+//    「代码块 / bash」标签，用户消息的正文还可能只存在 inbox 事件里。
+function turnRange(events, turn) {
+  const start = events.findIndex((e) => e.type === 'turn/start' && e.data && e.data.turn === turn);
+  if (start < 0) return null;
+  let end = events.length;
+  for (let i = start + 1; i < events.length; i++) {
+    const e = events[i];
+    if (e.type === 'turn/end' && e.data && e.data.turn === turn) { end = i; break; }
+    if (e.type === 'turn/start' && e.data && e.data.turn !== turn) { end = i; break; }
+  }
+  return { start, end };
+}
+
+// 用户气泡只对应 source.kind === 'user' 的 user/message；时间提示等不是气泡。
+function userRowsInTurn(events, turn) {
+  const r = turnRange(events, turn);
+  if (!r) return [];
+  return events.slice(r.start, r.end).filter((e) =>
+    e.type === 'user/message' && e.data && e.data.source && e.data.source.kind === 'user');
+}
+
+function assistantRowsInTurn(events, turn) {
+  return events.filter((e) => e.type === 'assistant/message' && e.data && e.data.turn === turn);
+}
+
+// 正文为空时，真实文字常常只落在 agent/inbox/spliced 的 inserted 里（按消息 id 关联）。
+export function inboxTextFor(events, message) {
+  if (!message || !message.data) return null;
+  const id = message.data.id;
+  const rpc = message.data.source && message.data.source.rpcId;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.type !== 'agent/inbox/spliced' || !e.data || !Array.isArray(e.data.inserted)) continue;
+    for (let k = 0; k < e.data.inserted.length; k++) {
+      const it = e.data.inserted[k];
+      if (!it) continue;
+      if ((id && it.id === id) || (!id && rpc && it.source && it.source.rpcId === rpc)) {
+        const text = textOf(it);
+        if (text) return { text, seq: e.seq, index: k, event: e, item: it };
+      }
     }
   }
   return null;
 }
 
+function loadSession(sessionId) {
+  const found = findFile(sessionId);
+  if (!found) return null;
+  return { file: found.file, events: readEvents(found.file) };
+}
+
+// 界面节点的 node-key 里带着消息 id：input-message{uuid}，与日志 data.id 一致。
+export function resolveById(sessionId, id) {
+  const s = loadSession(sessionId);
+  if (!s || !id) return null;
+  const msg = s.events.find((e) => e.type === 'user/message' && e.data && e.data.id === id);
+  if (msg) return { session: sessionId, file: s.file, events: s.events, seq: msg.seq, event: msg };
+  for (const e of s.events) {
+    if (e.type !== 'agent/inbox/spliced' || !e.data || !Array.isArray(e.data.inserted)) continue;
+    const k = e.data.inserted.findIndex((it) => it && it.id === id);
+    if (k >= 0) return { session: sessionId, file: s.file, events: s.events, seq: e.seq, event: e, inboxIndex: k };
+  }
+  return null;
+}
+
+// 助手节点的 node-key 是 assistant-step{turn}:{step}，与日志的 turn/step 一一对应。
+export function resolveByStep(sessionId, turn, step) {
+  const s = loadSession(sessionId);
+  if (!s || !Number.isInteger(turn) || !Number.isInteger(step)) return null;
+  const pick = s.events.find((e) => e.type === 'assistant/message'
+    && e.data && e.data.turn === turn && e.data.step === step);
+  if (!pick) return null;
+  return { session: sessionId, file: s.file, events: s.events, seq: pick.seq, event: pick };
+}
+
+// 点名的会话 + 轮次 + 轮内序号 → 具体事件。找不到返回 null。
+export function resolveByIndex(sessionId, kind, turn, index) {
+  if (!sessionId || !Number.isInteger(turn) || !Number.isInteger(index) || index < 0) return null;
+  const found = findFile(sessionId);
+  if (!found) return null;
+  const events = readEvents(found.file);
+  const rows = kind === 'user' ? userRowsInTurn(events, turn)
+    : kind === 'assistant' ? assistantRowsInTurn(events, turn)
+      : [];
+  if (index >= rows.length) return null;
+  const pick = rows[index];
+  return { session: sessionId, file: found.file, events, seq: pick.seq, event: pick, index };
+}
+
+// 一条会话里找出匹配事件；找不到返回 null
+function matchInSession(sessionId, kind, w, hasTurn, turn, field) {
+  const found = findFile(sessionId);
+  if (!found) return null;
+  const events = readEvents(found.file);
+  if (kind === 'deliverable') {
+    const inTurn = hasTurn ? events.filter((e) => e.type === 'deliverables/presented' && e.data.turn === turn) : [];
+    const scope = inTurn.length ? inTurn : events.filter((e) => e.type === 'deliverables/presented');
+    let rows = scope.filter((e) => !w || (e.data.files || []).some((f) => norm(f.description).includes(w) || norm(basename(f.path)).includes(w)));
+    // 卡片文字对不上但这一轮里只有一张卡片：就用那张
+    if (!rows.length && hasTurn && scope.length === 1) rows = scope;
+    return rows.length ? { session: sessionId, file: found.file, events, matches: rows } : null;
+  }
+  const spec = KINDS[kind];
+  if (!spec) return null;
+  const typed = events.filter((e) => e.type === spec.type);
+  const turnAware = typed.some((e) => Number.isInteger(e.data && e.data.turn));
+  const inTurn = hasTurn && turnAware ? typed.filter((e) => e.data.turn === turn) : [];
+  const scope = hasTurn && turnAware ? inTurn : typed;
+  // 界面里的文字前面可能粘着“思考”标签、分隔符是空的、首行把 ** 去掉了、末尾还可能被截断。
+  // 所以：去掉 markdown 标记，再允许跳过开头最多 6 个字符比。
+  const plain = (s) => norm(s).replace(/[*\u0060#]/g, '');
+  const textMatch = (e) => {
+    if (!w) return true;
+    const stored = plain(kind === 'assistant' && field === 'reasoning' ? reasoningText(e) : spec.text(e));
+    if (!stored) return false;
+    for (const base of new Set([norm(w), plain(w)])) {
+      if (stored.includes(base)) return true;
+      for (let k = 1; k <= 6; k++) {
+        const s = base.slice(k).trim();
+        if (s.length >= 12 && stored.includes(s)) return true;
+      }
+    }
+    return stored.length > 20 && plain(w).includes(stored);
+  };
+  // 这一轮里同类只有一条：编号就够，不用比文字
+  let rows = hasTurn && inTurn.length === 1 ? [inTurn[0]] : scope.filter(textMatch);
+  if (!rows.length && w && hasTurn) {
+    const global = typed.filter(textMatch);
+    if (global.length === 1) rows = global;
+  }
+  return rows.length ? { session: sessionId, file: found.file, events, matches: rows } : null;
+}
+
+function diskSessionIds() {
+  const root = sessionsRoot();
+  if (!existsSync(root)) return [];
+  const out = [];
+  for (const ws of readdirSync(root)) {
+    if (ws.startsWith('.')) continue;
+    let ids = [];
+    try { ids = readdirSync(join(root, ws)); } catch { continue; }
+    for (const sid of ids) if (existsSync(join(root, ws, sid, 'session.v4.jsonl.zstd'))) out.push(sid);
+  }
+  return out;
+}
+
+// 定位顺序：点名的会话 → 活动会话 → 磁盘上所有会话（界面可能正在显示旧会话/分叉）
+export function locate(ctx, sessionId, kind, want, field, turn) {
+  const w = norm(want);
+  const hasTurn = Number.isInteger(turn);
+  if (!w && !hasTurn) return null;
+
+  if (sessionId) {
+    const one = matchInSession(sessionId, kind, w, hasTurn, turn, field);
+    if (one) return pickFrom(one);
+    // 点名的会话确实存在却没匹配上：就此打住，绝不跑到别的对话里去猜
+    if (findFile(sessionId)) return null;
+  }
+  const hits = [];
+  for (const s of liveSessions(ctx)) {
+    if (s.id === sessionId) continue;
+    const m = matchInSession(s.id, kind, w, hasTurn, turn, field);
+    if (m) hits.push(m);
+  }
+  if (!hits.length) {
+    for (const sid of diskSessionIds()) {
+      if (sid === sessionId || hits.some((h) => h.session === sid)) continue;
+      const m = matchInSession(sid, kind, w, hasTurn, turn, field);
+      if (m) hits.push(m);
+    }
+  }
+  if (!hits.length) return null;
+  if (hits.length > 1) {
+    // 多份内容一样（分叉/副本）：优先当前活动的那条；都不是就取最近修改过的那条
+    const liveIds = new Set(liveSessions(ctx).map((s) => s.id));
+    const liveHits = hits.filter((h) => liveIds.has(h.session));
+    if (liveHits.length === 1) return { ...pickFrom(liveHits[0]), picked: 'live' };
+    let best = hits[0];
+    let bestTime = -1;
+    for (const h of hits) {
+      let t = 0;
+      try { t = statSync(h.file).mtimeMs; } catch {}
+      if (t > bestTime) { bestTime = t; best = h; }
+    }
+    return { ...pickFrom(best), picked: 'newest' };
+  }
+  return pickFrom(hits[0]);
+}
+
+function pickFrom(hit) {
+  const pick = hit.matches[hit.matches.length - 1];
+  return { session: hit.session, file: hit.file, events: hit.events, seq: pick.seq, event: pick };
+}
+
+
+// —— 换图后的旧图清理：只有“整个会话库里再没有任何引用”时才删对象文件。
+//    附件对象是内容寻址、不可变的；同一张图被多处引用时删了会把别处弄坏，所以先扫引用。
+function attachmentObjectPath(ctx, ref) {
+  const atts = Reflect.get(ctx, 'attachments');
+  if (atts && typeof atts.imageHostPath === 'function') {
+    try { const p = atts.imageHostPath(ref); if (p) return p; } catch {}
+  }
+  return null;
+}
+
+export function referencedAnywhere(id) {
+  const needle = String(id || '');
+  if (!needle) return true;
+  const root = sessionsRoot();
+  if (!existsSync(root)) return false;
+  for (const ws of readdirSync(root)) {
+    if (ws.startsWith('.')) continue;
+    let ids = [];
+    try { ids = readdirSync(join(root, ws)); } catch { continue; }
+    for (const sid of ids) {
+      const f = join(root, ws, sid, 'session.v4.jsonl.zstd');
+      if (!existsSync(f)) continue;
+      try { if (zstdDecompressSync(readFileSync(f)).toString('utf8').includes(needle)) return true; } catch {}
+    }
+  }
+  return false;
+}
+
+export function dropIfUnused(ctx, ref, label) {
+  const id = ref && ref.attachmentId;
+  if (!id) return { deleted: false, reason: '没有引用 id' };
+  if (referencedAnywhere(id)) return { deleted: false, reason: label + '仍被其他消息引用，保留' };
+  const path = attachmentObjectPath(ctx, ref) || join(HOME, 'attachments', 'v1', 'objects', String(id).slice(0, 2), String(id));
+  try { unlinkSync(path); return { deleted: true, path }; }
+  catch (e) { return { deleted: false, reason: (e && e.message ? e.message : String(e)) }; }
+}
+
 function send(res, code, obj) {
-  const body = JSON.stringify(obj);
   res.statusCode = code;
   res.setHeader('content-type', 'application/json; charset=utf-8');
   res.setHeader('cache-control', 'no-store');
-  res.end(body);
+  res.end(JSON.stringify(obj));
 }
 
 async function readBody(req) {
@@ -101,37 +405,228 @@ export function apply(ctx) {
       const url = new URL(String(req.url ?? '/'), 'http://localhost');
       try {
         if (url.pathname === PREFIX + '/sessions' && req.method === 'GET') {
-          const list = listSessions().map((s) => {
-            let head = '';
-            try { const evs = readEvents(s.file); const u = evs.filter((e) => e.type === 'user/message').slice(-1)[0]; head = u ? norm(textOf(u.data)).slice(0, 40) : ''; } catch {}
-            return { id: s.id, ws: s.ws, size: s.size, lastUser: head };
-          });
-          return send(res, 200, { ok: true, sessions: list.slice(0, 40) });
+          return send(res, 200, { ok: true, sessions: liveSessions(ctx).map((s) => ({ id: s.id, running: isRunning(ctx, s.id) })) });
         }
-        if (url.pathname === PREFIX + '/rewind' && req.method === 'POST') {
+        if (url.pathname === PREFIX + '/read' && req.method === 'POST') {
+          // 点“编辑”时先来取原文：定位到具体事件，把日志里的原文交还给界面
           const body = await readBody(req);
-          const hit = locate(body.session, 'user', body.text, body.nth || 0);
-          if (!hit) return send(res, 404, { ok: false, error: '没有找到这条用户消息' });
-          const keep = hit.events.filter((e) => e.type === 'session' || e.seq === undefined || e.seq < hit.seq);
-          const seqs = keep.filter((e) => e.seq !== undefined).map((e) => e.seq);
-          if (seqs.some((s, i) => s !== i)) return send(res, 409, { ok: false, error: '截断后 seq 不连续，已放弃' });
-          const report = { session: hit.session, cutAtSeq: hit.seq, before: hit.events.length, after: keep.length };
-          if (body.dry) return send(res, 200, { ok: true, dry: true, ...report });
-          writeEvents(hit.file, keep);
-          return send(res, 200, { ok: true, ...report, needRestart: true });
+          if (body.kind === 'image') return send(res, 400, { ok: false, error: '图片不支持取原文' });
+          let hit = null;
+          let byIndex = false;
+          // 第一优先：界面节点自带的锚点（用户消息 id / 助手 轮次+步号），完全精确。
+          if (body.kind === 'user' && body.msgId) {
+            hit = resolveById(body.session, body.msgId);
+          } else if (body.kind === 'assistant' && Number.isInteger(body.turn) && Number.isInteger(body.step)) {
+            hit = resolveByStep(body.session, body.turn, body.step);
+          }
+          // 没有锚点才退回轮内序号。
+          if (!hit && Number.isInteger(body.turn) && Number.isInteger(body.index)
+            && (body.kind === 'user' || body.kind === 'assistant')) {
+            hit = resolveByIndex(body.session, body.kind, body.turn, body.index);
+            byIndex = !!hit;
+          }
+          // 界面可能是虚拟列表、只渲染了一部分，序号会偏。用界面文字的前 6 字复核，
+          // 对不上就退回文字匹配（宁可 404，也不能改到别的消息）。
+          if (hit && byIndex && body.text) {
+            const a = norm(body.text).slice(0, 6);
+            let hay = norm(textOf(hit.event.data && hit.event.data.message) || textOf(hit.event.data));
+            if (!hay && body.kind === 'user') {
+              const inb = inboxTextFor(hit.events, hit.event);
+              if (inb) hay = norm(inb.text);
+            }
+            if (hay && a && !hay.includes(a)) { hit = null; byIndex = false; }
+          }
+          if (!hit) {
+            hit = (body.anchor && body.field === 'reasoning')
+              ? locate(ctx, body.session, 'assistant', body.anchor, 'content', body.turn)
+              : locate(ctx, body.session, body.kind, body.text, body.field, body.turn);
+          }
+          if (!hit) return send(res, 404, { ok: false, error: '没有找到这条内容' });
+          if (hit.ambiguous) return send(res, 409, { ok: false, error: '多个会话都匹配，请指定 session' });
+          const ev = hit.event;
+          // 按 id 直接命中 inbox 事件时，正文就在 inserted 里。
+          if (body.kind === 'user' && ev.type === 'agent/inbox/spliced') {
+            const k = Number.isInteger(hit.inboxIndex) ? hit.inboxIndex : 0;
+            const item = (ev.data.inserted || [])[k];
+            if (item) {
+              const mate = hit.events.find((e) => e.type === 'user/message' && e.data && e.data.id === item.id);
+              return send(res, 200, {
+                ok: true, session: hit.session, seq: ev.seq, blockIndex: k,
+                text: textOf(item), via: 'inbox', messageSeq: mate ? mate.seq : undefined,
+                ...undoFor(hit.session, ev.seq, k, hit.events.at(-1) && hit.events.at(-1).seq),
+              });
+            }
+          }
+          // 用户气泡的正文可能只落在 inbox 事件里；把那份原文交还界面，并记下要改哪里。
+          // 用户消息始终以 inbox 那份为准（它才是模型真正读到的正文），seq 也稳定在这里，
+          // 这样“还原”记录的键不会因为 user/message 后来被补上正文而漂移。
+          if (body.kind === 'user') {
+            const inb = inboxTextFor(hit.events, ev);
+            if (inb) return send(res, 200, {
+              ok: true, session: hit.session, seq: inb.seq, blockIndex: inb.index,
+              text: inb.text, via: 'inbox', messageSeq: ev.seq,
+              ...undoFor(hit.session, inb.seq, inb.index, hit.events.at(-1) && hit.events.at(-1).seq),
+            });
+          }
+          let text = '';
+          let blockIndex = -1;
+          if (body.kind === 'deliverable') {
+            const files = (ev.data && ev.data.files) || [];
+            const fi = Number.isInteger(body.fileIndex) ? body.fileIndex : 0;
+            if (!files[fi]) return send(res, 409, { ok: false, error: '这张卡片里没有第 ' + fi + ' 个文件' });
+            text = String(files[fi][body.field === 'path' ? 'path' : 'description'] ?? '');
+            blockIndex = fi;
+          } else {
+            const spec = KINDS[body.kind];
+            if (!spec) return send(res, 400, { ok: false, error: '不支持这个类型' });
+            const want = body.kind === 'assistant' && body.field === 'reasoning' ? 'reasoning' : 'text';
+            const blocks = spec.blocks(ev);
+            const idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b.type === want);
+            if (idx < 0 || !blocks[idx]) return send(res, 409, { ok: false, error: '这条内容里没有可编辑的块' });
+            text = String(blocks[idx].text ?? '');
+            blockIndex = idx;
+          }
+          return send(res, 200, { ok: true, session: hit.session, seq: ev.seq, blockIndex, text, ...undoFor(hit.session, ev.seq, blockIndex, hit.events.at(-1) && hit.events.at(-1).seq) });
         }
         if (url.pathname === PREFIX + '/edit' && req.method === 'POST') {
           const body = await readBody(req);
-          const hit = locate(body.session, 'assistant', body.text, body.nth || 0);
-          if (!hit) return send(res, 404, { ok: false, error: '没有找到这条助手消息' });
-          const blocks = hit.event.data.message.content;
-          const idx = blocks.findIndex((b) => (body.field === 'reasoning' ? b.type === 'reasoning' : b.type === 'text'));
-          if (idx < 0) return send(res, 409, { ok: false, error: '这条消息里没有 ' + (body.field || 'content') + ' 块' });
-          const before = String(blocks[idx].text);
-          if (body.dry) return send(res, 200, { ok: true, dry: true, session: hit.session, seq: hit.seq, before: before.slice(0, 60) });
-          blocks[idx].text = String(body.newText ?? '');
-          writeEvents(hit.file, hit.events);
-          return send(res, 200, { ok: true, session: hit.session, seq: hit.seq, needRestart: true });
+          let kind = 'assistant';
+          if (typeof body.kind === 'string' && body.kind) {
+            if (body.kind === 'deliverable' || KINDS[body.kind]) kind = body.kind;
+            else return send(res, 400, { ok: false, error: '不支持编辑这个类型：' + body.kind });
+          }
+          // 文字类只认序号（界面点编辑前一定先调 /read）；图片没有原文可读，仍按文字找
+          if (kind !== 'image' && (!Number.isInteger(body.seq) || !body.session)) {
+            return send(res, 400, { ok: false, error: '缺少 seq，请先调用 /read 取原文' });
+          }
+          let hit = null;
+          {
+            const found = findFile(body.session);
+            if (found) {
+              const events = readEvents(found.file);
+              const ev = events.find((e) => e.seq === body.seq);
+              if (ev) hit = { session: body.session, file: found.file, events, seq: body.seq, event: ev };
+            }
+          }
+          if (!hit && kind === 'image') hit = locate(ctx, body.session, 'image', body.text, 'text', body.turn);
+          if (!hit) {
+            const head = String(body.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+            const liveIds = liveSessions(ctx).map((s) => s.id).join(',');
+            return send(res, 404, {
+              ok: false,
+              error: '没有在活动会话里找到这条内容｜收到 session=' + String(body.session || '(无)')
+                + ' turn=' + String(body.turn) + ' field=' + String(body.field || '')
+                + ' 文字=' + JSON.stringify(head) + '｜活动会话=' + (liveIds || '(空)'),
+            });
+          }
+          if (hit.ambiguous) return send(res, 409, { ok: false, error: '多个活动会话都匹配，请指定 session', sessions: hit.sessions });
+          if (isRunning(ctx, hit.session)) return send(res, 409, { ok: false, error: '这条会话正在运行，等它空闲再改' });
+
+          // 用户消息的正文存在 inbox 的 inserted 里：改那一份，并把同 id 的空 user/message 一起补上。
+          if (hit.event.type === 'agent/inbox/spliced' && kind === 'user') {
+            const ii = Number.isInteger(body.blockIndex) ? body.blockIndex : 0;
+            const item = (hit.event.data.inserted || [])[ii];
+            if (!item) return send(res, 409, { ok: false, error: '这条消息里没有可编辑的插入项' });
+            const before = textOf(item);
+            const newText = String(body.newText ?? '');
+            const reportInbox = { session: hit.session, seq: hit.seq, kind: 'user', via: 'inbox', blockIndex: ii, before: before.slice(0, 60) };
+            if (body.dry) return send(res, 200, { ok: true, dry: true, ...reportInbox, beforeFull: before.slice(0, 4000) });
+            const blocks = Array.isArray(item.content) ? item.content : [];
+            const bi = blocks.findIndex((b) => b.type === 'text');
+            if (bi >= 0) blocks[bi].text = newText;
+            else { item.content = [{ type: 'text', text: newText }]; }
+            let syncSeq = Number.isInteger(body.messageSeq) ? body.messageSeq : -1;
+            if (syncSeq < 0) {
+              const same = hit.events.find((e) => e.type === 'user/message' && e.data && e.data.id === item.id);
+              if (same) syncSeq = same.seq;
+            }
+            const msg = syncSeq >= 0 ? hit.events.find((e) => e.seq === syncSeq && e.type === 'user/message') : null;
+            if (msg && msg.data) {
+              if (!Array.isArray(msg.data.content)) msg.data.content = [];
+              const mi = msg.data.content.findIndex((b) => b.type === 'text');
+              if (mi >= 0) msg.data.content[mi].text = newText;
+              else msg.data.content.push({ type: 'text', text: newText });
+            }
+            const done = await commitLog(ctx, hit.session, hit.file, hit.events);
+            if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, ii));
+            else if (!UNDO.has(undoKey(hit.session, hit.seq, ii))) UNDO.set(undoKey(hit.session, hit.seq, ii), { text: before, kind: 'user', field: 'text', via: 'inbox', messageSeq: syncSeq >= 0 ? syncSeq : undefined, blockIndex: ii, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
+            return send(res, 200, { ok: true, ...reportInbox, events: done.count, direct: !!done.direct, needRestart: true });
+          }
+
+          let target = null;
+          let report;
+          let purgeOld = null, freshRef = null;
+          let restorable = null;
+          if (kind === 'image') {
+            const blocks = (hit.event.data.content || []).filter((b) => b.type === 'image');
+            const ii = Number.isInteger(body.imageIndex) ? body.imageIndex : 0;
+            if (!blocks[ii]) return send(res, 409, { ok: false, error: '这条消息里没有第 ' + ii + ' 张图片' });
+            const att = blocks[ii].attachment || {};
+            if (body.field === 'replace') {
+              const inp = body.image || {};
+              const buf = Buffer.from(String(inp.base64 || ''), 'base64');
+              if (!buf.length) return send(res, 400, { ok: false, error: '没有收到新图片的字节' });
+              const atts = Reflect.get(ctx, 'attachments');
+              if (!atts || typeof atts.saveImage !== 'function') return send(res, 500, { ok: false, error: '没有附件服务，换不了图' });
+              // 干跑不该落盘：先报告，再决定要不要存新图
+              if (body.dry) return send(res, 200, {
+                ok: true, dry: true, session: hit.session, seq: hit.seq, kind, imageIndex: ii,
+                before: String(att.name || att.attachmentId).slice(0, 60), willPurgeOld: String(att.attachmentId || ''),
+              });
+              let ref;
+              try { ref = await atts.saveImage({ data: buf, mediaType: String(inp.mediaType || 'image/png'), name: String(inp.name || att.name || 'image') }); }
+              catch (e) { return send(res, 400, { ok: false, error: '新图片存不进去：' + (e && e.message ? e.message : e) }); }
+              freshRef = ref;
+              purgeOld = att;
+              report = { session: hit.session, seq: hit.seq, kind, imageIndex: ii, before: String(att.name || att.attachmentId).slice(0, 60), newRef: String(ref.attachmentId) };
+              blocks[ii].attachment = { attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height, ...(ref.name === undefined ? {} : { name: ref.name }) };
+            } else {
+              const before = String(att.name ?? '');
+              report = { session: hit.session, seq: hit.seq, kind, imageIndex: ii, field: 'name', before: before.slice(0, 60) };
+              if (body.dry) return send(res, 200, { ok: true, dry: true, ...report });
+              att.name = String(body.newText ?? '');
+            }
+          } else if (kind === 'deliverable') {
+            const files = hit.event.data.files || [];
+            const fi = Number.isInteger(body.fileIndex) ? body.fileIndex : 0;
+            if (!files[fi]) return send(res, 409, { ok: false, error: '这张卡片里没有第 ' + fi + ' 个文件' });
+            const field = body.field === 'path' ? 'path' : 'description';
+            const before = String(files[fi][field] ?? '');
+            report = { session: hit.session, seq: hit.seq, kind, fileIndex: fi, field, before: before.slice(0, 60) };
+            if (body.dry) return send(res, 200, { ok: true, dry: true, ...report });
+            target = { block: files[fi], field };
+            restorable = { text: before, kind, field, blockIndex: fi };
+          } else {
+            const spec = KINDS[kind];
+            const want = kind === 'assistant' && body.field === 'reasoning' ? 'reasoning' : 'text';
+            const blocks = spec.blocks(hit.event);
+            const idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b.type === want);
+            if (idx < 0 || !blocks[idx] || blocks[idx].type !== want) return send(res, 409, { ok: false, error: '这条内容里没有可编辑的 ' + want + ' 块' });
+            const before = String(blocks[idx].text ?? '');
+            report = { session: hit.session, seq: hit.seq, kind, blockIndex: idx, field: want, before: before.slice(0, 60) };
+            if (body.dry) return send(res, 200, { ok: true, dry: true, ...report, beforeFull: before.slice(0, 4000) });
+            target = { block: blocks[idx], field: 'text' };
+            restorable = { text: before, kind, field: want, blockIndex: idx };
+          }
+
+          if (target && target.block) target.block[target.field] = String(body.newText ?? '');
+          let done;
+          try {
+            done = await commitLog(ctx, hit.session, hit.file, hit.events);
+          } catch (e) {
+            // 写失败：新存的图成了孤儿，能删就删
+            if (freshRef) { try { dropIfUnused(ctx, freshRef, '新图'); } catch {} }
+            throw e;
+          }
+          let purged = null;
+          if (purgeOld && String(purgeOld.attachmentId) !== String(report.newRef || '')) {
+            purged = dropIfUnused(ctx, purgeOld, '旧图');
+          }
+          if (restorable) {
+            if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, restorable.blockIndex));
+            else if (!UNDO.has(undoKey(hit.session, hit.seq, restorable.blockIndex))) UNDO.set(undoKey(hit.session, hit.seq, restorable.blockIndex), { ...restorable, session: hit.session, seq: hit.seq, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
+          }
+          return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, needRestart: true });
         }
         return send(res, 404, { ok: false, error: '没有这条路由：' + url.pathname });
       } catch (e) {
