@@ -1,3 +1,3 @@
 - insert:
-    - id: msg-edit
-      name: dsh-msg-edit
+    - id: message-amend
+      name: dsh-message-amend

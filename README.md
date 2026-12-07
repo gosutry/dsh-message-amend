@@ -1,4 +1,4 @@
-# dsh-msg-edit
+# dsh-message-amend
 
 DSH Web 会话编辑：改写用户正文、助手正文、助手思考、对话图片，直接写进会话日志。
 
@@ -21,7 +21,7 @@ DSH Web 会话编辑：改写用户正文、助手正文、助手思考、对话
 
 ## 宿主接口
 
-前缀 `/dsh-msg-edit`，JSON，写前先调 `/read` 拿 `seq`。
+前缀 `/dsh-message-amend`，JSON，写前先调 `/read` 拿 `seq`。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -42,7 +42,7 @@ DSH Web 会话编辑：改写用户正文、助手正文、助手思考、对话
 ## 安装
 
 ```bash
-dsh plugin --profile web add /path/to/dsh-msg-edit
+dsh plugin --profile web add /path/to/dsh-message-amend
 ```
 
 装完或改过插件源码后重新加载 DSH；编辑消息不需要。文件：`index.js`（宿主）、`client.js`（界面）、`cordis.patch.yml`（bundle）。

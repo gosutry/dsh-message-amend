@@ -1,12 +1,12 @@
-// dsh-msg-edit 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容；撤回已移除。
+// dsh-message-amend 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容；撤回已移除。
 // 安全约定：不写备份；干跑只报告；写入必须拿 DSH 的写租约、写完用只读句柄回验、失败原样回滚。
 import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
-const PREFIX = '/dsh-msg-edit';
-export const name = 'dsh-msg-edit';
+const PREFIX = '/dsh-message-amend';
+export const name = 'dsh-message-amend';
 export const inject = ['webServer', 'connection', 'sessions', 'sessionPersistence', 'attachments', 'agents'];
 
 // DSH 的 8 种语言：de / en / es / fr / ja / pt / ru / zh；宿主按客户端带来的 lang 回话
@@ -744,5 +744,5 @@ export function apply(ctx) {
         return send(res, 500, { ok: false, error: String(e && e.message ? e.message : e) });
       }
     },
-  }), 'dsh-msg-edit: routes');
+  }), 'dsh-message-amend: routes');
 }

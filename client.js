@@ -1,9 +1,9 @@
-// dsh-msg-edit 客户端半：用户正文、助手正文、助手思考、用户图片的就地改写。
+// dsh-message-amend 客户端半：用户正文、助手正文、助手思考、用户图片的就地改写。
 // 点「编辑」后正文原地变成输入框（就地），不浮层、不弹窗；写入要重启 DSH 生效。
 window.__ModuleLoader__.load({
-  id: 'dsh-msg-edit',
+  id: 'dsh-message-amend',
   factory: function msgEditFactory() {
-    const API = '/dsh-msg-edit';
+    const API = '/dsh-message-amend';
     const MARK = 'data-msg-edit-btn';
     const BTN_SEL = '[' + MARK + ']';
     const BUSY = '[data-msg-edit-active]';
@@ -739,7 +739,7 @@ window.__ModuleLoader__.load({
           });
         }
       } catch (err) {
-        try { console.warn('[dsh-msg-edit] inject failed', err); } catch (_) {}
+        try { console.warn('[dsh-message-amend] inject failed', err); } catch (_) {}
       }
     }
 
