@@ -1,4 +1,4 @@
-// dsh-message-amend 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容；撤回已移除。
+// dsh-message-amend 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容。
 // 安全约定：不写备份；干跑只报告；写入必须拿 DSH 的写租约、写完用只读句柄回验、失败原样回滚。
 import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
