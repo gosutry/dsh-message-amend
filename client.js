@@ -1,4 +1,4 @@
-// dsh-msg-edit 客户端半：用户正文、助手正文、助手思考、工具输出、图片、交付卡片上的「编辑」。
+// dsh-msg-edit 客户端半：用户正文、助手正文、助手思考、用户图片的就地改写。
 // 点「编辑」后正文原地变成输入框（就地），不浮层、不弹窗；写入要重启 DSH 生效。
 window.__ModuleLoader__.load({
   id: 'dsh-msg-edit',
@@ -7,6 +7,201 @@ window.__ModuleLoader__.load({
     const MARK = 'data-msg-edit-btn';
     const BTN_SEL = '[' + MARK + ']';
     const BUSY = '[data-msg-edit-active]';
+
+    // DSH 的 8 种语言：de / en / es / fr / ja / pt / ru / zh；zh 在 DOM 上写作 zh-CN
+    const I18N = {
+      zh: {
+        colon: '：',
+        editUser: '修改输入', editAssistant: '编辑回复', editReasoning: '编辑思考', editGeneric: '编辑',
+        labelUser: '你说的话', labelAssistant: '回复正文', labelReasoning: '思考',
+        titleUser: '编辑你说的话', titleAssistant: '编辑回复正文',
+        thinkingTitle: '编辑这段思考',
+        image: (n) => '替换图' + n,
+        imageTitle: '替换成另一张图（会先把新图存进附件库）',
+        hint: 'Ctrl+Enter 保存 · Esc 关闭',
+        restore: '还原', restoreTitleDraft: '还原成发消息之前的内容（丢弃所有保存的草稿）', restoreTitleLocal: '恢复成编辑之前的内容',
+        close: '关闭', closeTitle: '不保存，退出编辑',
+        save: '保存', saveTitle: '写入会话日志（重启 DSH 后生效）',
+        already: '已经是编辑前的内容', restored: '已还原成编辑前的内容',
+        cantOpen: '打不开这条内容：', failed: '失败：', restoreFailed: '还原失败：',
+        cantReadImage: '读不到这张图',
+        imageReplaced: (ref, why) => '已换图（新对象 ' + ref + '…' + why + '），页面已更新',
+        whyDeleted: '，旧图已删除',
+        whyKept: (reason) => '，旧图保留（' + reason + '）',
+        unknown: '未知',
+      },
+      en: {
+        colon: ': ',
+        editUser: 'Edit input', editAssistant: 'Edit reply', editReasoning: 'Edit thinking', editGeneric: 'Edit',
+        labelUser: 'your message', labelAssistant: 'reply text', labelReasoning: 'thinking',
+        titleUser: 'Edit your message', titleAssistant: 'Edit reply text',
+        thinkingTitle: 'Edit this thinking block',
+        image: (n) => 'Replace image ' + n,
+        imageTitle: 'Swap in another image (the new image is saved to the attachment store first)',
+        hint: 'Ctrl+Enter to save · Esc to close',
+        restore: 'Restore', restoreTitleDraft: 'Restore the content before sending (discard all saved drafts)', restoreTitleLocal: 'Restore the content before editing',
+        close: 'Close', closeTitle: 'Discard changes and leave editing',
+        save: 'Save', saveTitle: 'Write to the session log (takes effect after DSH restarts)',
+        already: 'Already the content before editing', restored: 'Restored the content before editing',
+        cantOpen: 'Cannot open this content: ', failed: 'Failed: ', restoreFailed: 'Restore failed: ',
+        cantReadImage: 'Cannot read this image',
+        imageReplaced: (ref, why) => 'Image replaced (new object ' + ref + '…' + why + '). Page updated',
+        whyDeleted: ', old image deleted',
+        whyKept: (reason) => ', old image kept (' + reason + ')',
+        unknown: 'unknown',
+      },
+      es: {
+        colon: ': ',
+        editUser: 'Editar entrada', editAssistant: 'Editar respuesta', editReasoning: 'Editar razonamiento', editGeneric: 'Editar',
+        labelUser: 'tu mensaje', labelAssistant: 'texto de la respuesta', labelReasoning: 'razonamiento',
+        titleUser: 'Editar tu mensaje', titleAssistant: 'Editar el texto de la respuesta',
+        thinkingTitle: 'Editar este bloque de razonamiento',
+        image: (n) => 'Reemplazar imagen ' + n,
+        imageTitle: 'Cambiar por otra imagen (la nueva imagen se guarda primero en el almacén de adjuntos)',
+        hint: 'Ctrl+Enter para guardar · Esc para cerrar',
+        restore: 'Restaurar', restoreTitleDraft: 'Restaurar el contenido anterior al envío (descartar todos los borradores guardados)', restoreTitleLocal: 'Restaurar el contenido anterior a la edición',
+        close: 'Cerrar', closeTitle: 'Descartar cambios y salir de la edición',
+        save: 'Guardar', saveTitle: 'Escribir en el registro de la sesión (se aplica tras reiniciar DSH)',
+        already: 'Ya es el contenido anterior a la edición', restored: 'Contenido anterior a la edición restaurado',
+        cantOpen: 'No se puede abrir este contenido: ', failed: 'Error: ', restoreFailed: 'Error al restaurar: ',
+        cantReadImage: 'No se puede leer esta imagen',
+        imageReplaced: (ref, why) => 'Imagen reemplazada (nuevo objeto ' + ref + '…' + why + '). Página actualizada',
+        whyDeleted: ', imagen anterior eliminada',
+        whyKept: (reason) => ', imagen anterior conservada (' + reason + ')',
+        unknown: 'desconocido',
+      },
+      fr: {
+        colon: ' : ',
+        editUser: 'Modifier la saisie', editAssistant: 'Modifier la réponse', editReasoning: 'Modifier le raisonnement', editGeneric: 'Modifier',
+        labelUser: 'votre message', labelAssistant: 'texte de la réponse', labelReasoning: 'raisonnement',
+        titleUser: 'Modifier votre message', titleAssistant: 'Modifier le texte de la réponse',
+        thinkingTitle: 'Modifier ce bloc de raisonnement',
+        image: (n) => 'Remplacer l’image ' + n,
+        imageTitle: 'Échanger avec une autre image (la nouvelle image est d’abord enregistrée dans les pièces jointes)',
+        hint: 'Ctrl+Entrée pour enregistrer · Échap pour fermer',
+        restore: 'Restaurer', restoreTitleDraft: 'Restaurer le contenu d’avant l’envoi (supprimer tous les brouillons enregistrés)', restoreTitleLocal: 'Restaurer le contenu d’avant la modification',
+        close: 'Fermer', closeTitle: 'Abandonner les modifications et quitter la modification',
+        save: 'Enregistrer', saveTitle: 'Écrire dans le journal de session (effectif après redémarrage de DSH)',
+        already: 'C’est déjà le contenu d’avant la modification', restored: 'Contenu d’avant la modification restauré',
+        cantOpen: 'Impossible d’ouvrir ce contenu : ', failed: 'Échec : ', restoreFailed: 'Échec de la restauration : ',
+        cantReadImage: 'Impossible de lire cette image',
+        imageReplaced: (ref, why) => 'Image remplacée (nouvel objet ' + ref + '…' + why + '). Page mise à jour',
+        whyDeleted: ', ancienne image supprimée',
+        whyKept: (reason) => ', ancienne image conservée (' + reason + ')',
+        unknown: 'inconnu',
+      },
+      ja: {
+        colon: '：',
+        editUser: '入力を編集', editAssistant: '返信を編集', editReasoning: '思考を編集', editGeneric: '編集',
+        labelUser: 'あなたの発言', labelAssistant: '返信本文', labelReasoning: '思考',
+        titleUser: 'あなたの発言を編集', titleAssistant: '返信本文を編集',
+        thinkingTitle: 'この思考ブロックを編集',
+        image: (n) => '画像を差し替え' + n,
+        imageTitle: '別の画像に差し替えます（新しい画像は先に添付ストアへ保存されます）',
+        hint: 'Ctrl+Enter で保存 · Esc で閉じる',
+        restore: '元に戻す', restoreTitleDraft: '送信前の内容に戻す（保存した下書きはすべて破棄）', restoreTitleLocal: '編集前の内容に戻す',
+        close: '閉じる', closeTitle: '保存せずに編集を終了',
+        save: '保存', saveTitle: 'セッションログに書き込む（DSH の再起動後に反映）',
+        already: 'すでに編集前の内容です', restored: '編集前の内容に戻しました',
+        cantOpen: 'この内容を開けません：', failed: '失敗：', restoreFailed: '復元に失敗：',
+        cantReadImage: 'この画像を読み取れません',
+        imageReplaced: (ref, why) => '画像を差し替えました（新オブジェクト ' + ref + '…' + why + '）。ページを更新しました',
+        whyDeleted: '、古い画像を削除しました',
+        whyKept: (reason) => '、古い画像を保持（' + reason + '）',
+        unknown: '不明',
+      },
+      pt: {
+        colon: ': ',
+        editUser: 'Editar entrada', editAssistant: 'Editar resposta', editReasoning: 'Editar raciocínio', editGeneric: 'Editar',
+        labelUser: 'sua mensagem', labelAssistant: 'texto da resposta', labelReasoning: 'raciocínio',
+        titleUser: 'Editar sua mensagem', titleAssistant: 'Editar o texto da resposta',
+        thinkingTitle: 'Editar este bloco de raciocínio',
+        image: (n) => 'Substituir imagem ' + n,
+        imageTitle: 'Trocar por outra imagem (a nova imagem é salva primeiro no armazenamento de anexos)',
+        hint: 'Ctrl+Enter para salvar · Esc para fechar',
+        restore: 'Restaurar', restoreTitleDraft: 'Restaurar o conteúdo antes do envio (descartar todos os rascunhos salvos)', restoreTitleLocal: 'Restaurar o conteúdo antes da edição',
+        close: 'Fechar', closeTitle: 'Descartar alterações e sair da edição',
+        save: 'Salvar', saveTitle: 'Gravar no registro da sessão (vale após reiniciar o DSH)',
+        already: 'Já é o conteúdo antes da edição', restored: 'Conteúdo antes da edição restaurado',
+        cantOpen: 'Não foi possível abrir este conteúdo: ', failed: 'Falha: ', restoreFailed: 'Falha ao restaurar: ',
+        cantReadImage: 'Não foi possível ler esta imagem',
+        imageReplaced: (ref, why) => 'Imagem substituída (novo objeto ' + ref + '…' + why + '). Página atualizada',
+        whyDeleted: ', imagem antiga excluída',
+        whyKept: (reason) => ', imagem antiga mantida (' + reason + ')',
+        unknown: 'desconhecido',
+      },
+      ru: {
+        colon: ': ',
+        editUser: 'Изменить ввод', editAssistant: 'Изменить ответ', editReasoning: 'Изменить рассуждение', editGeneric: 'Изменить',
+        labelUser: 'ваше сообщение', labelAssistant: 'текст ответа', labelReasoning: 'рассуждение',
+        titleUser: 'Изменить ваше сообщение', titleAssistant: 'Изменить текст ответа',
+        thinkingTitle: 'Изменить этот блок рассуждения',
+        image: (n) => 'Заменить изображение ' + n,
+        imageTitle: 'Заменить на другое изображение (новое изображение сначала сохраняется в хранилище вложений)',
+        hint: 'Ctrl+Enter — сохранить · Esc — закрыть',
+        restore: 'Восстановить', restoreTitleDraft: 'Вернуть содержимое до отправки (удалить все сохранённые черновики)', restoreTitleLocal: 'Вернуть содержимое до редактирования',
+        close: 'Закрыть', closeTitle: 'Не сохранять и выйти из редактирования',
+        save: 'Сохранить', saveTitle: 'Записать в журнал сессии (вступит в силу после перезапуска DSH)',
+        already: 'Это уже содержимое до редактирования', restored: 'Содержимое до редактирования восстановлено',
+        cantOpen: 'Не удалось открыть это содержимое: ', failed: 'Ошибка: ', restoreFailed: 'Ошибка восстановления: ',
+        cantReadImage: 'Не удалось прочитать это изображение',
+        imageReplaced: (ref, why) => 'Изображение заменено (новый объект ' + ref + '…' + why + '). Страница обновлена',
+        whyDeleted: ', старое изображение удалено',
+        whyKept: (reason) => ', старое изображение сохранено (' + reason + ')',
+        unknown: 'неизвестно',
+      },
+      de: {
+        colon: ': ',
+        editUser: 'Eingabe bearbeiten', editAssistant: 'Antwort bearbeiten', editReasoning: 'Denken bearbeiten', editGeneric: 'Bearbeiten',
+        labelUser: 'deine Nachricht', labelAssistant: 'Antworttext', labelReasoning: 'Denken',
+        titleUser: 'Deine Nachricht bearbeiten', titleAssistant: 'Antworttext bearbeiten',
+        thinkingTitle: 'Diesen Denkblock bearbeiten',
+        image: (n) => 'Bild ersetzen ' + n,
+        imageTitle: 'Durch ein anderes Bild ersetzen (das neue Bild wird zuerst im Anhangspeicher gespeichert)',
+        hint: 'Strg+Enter zum Speichern · Esc zum Schließen',
+        restore: 'Wiederherstellen', restoreTitleDraft: 'Inhalt vor dem Senden wiederherstellen (alle gespeicherten Entwürfe verwerfen)', restoreTitleLocal: 'Inhalt vor dem Bearbeiten wiederherstellen',
+        close: 'Schließen', closeTitle: 'Nicht speichern und Bearbeitung verlassen',
+        save: 'Speichern', saveTitle: 'In das Sitzungsprotokoll schreiben (wirksam nach DSH-Neustart)',
+        already: 'Ist bereits der Inhalt vor dem Bearbeiten', restored: 'Inhalt vor dem Bearbeiten wiederhergestellt',
+        cantOpen: 'Dieser Inhalt kann nicht geöffnet werden: ', failed: 'Fehler: ', restoreFailed: 'Wiederherstellung fehlgeschlagen: ',
+        cantReadImage: 'Dieses Bild kann nicht gelesen werden',
+        imageReplaced: (ref, why) => 'Bild ersetzt (neues Objekt ' + ref + '…' + why + '). Seite aktualisiert',
+        whyDeleted: ', altes Bild gelöscht',
+        whyKept: (reason) => ', altes Bild behalten (' + reason + ')',
+        unknown: 'unbekannt',
+      },
+    };
+
+    function currentLang() {
+      let raw = '';
+      try { raw = (document.documentElement && document.documentElement.lang) || ''; } catch (_) {}
+      if (!raw) { try { raw = navigator.language || ''; } catch (_) {} }
+      const s = String(raw).toLowerCase();
+      if (s.indexOf('zh') === 0) return 'zh';
+      const short = s.split('-')[0];
+      return I18N[short] ? short : 'en';
+    }
+    function T(key, a, b) {
+      const d = I18N[currentLang()] || I18N.en;
+      let v = d[key];
+      if (v === undefined) v = I18N.en[key];
+      if (v === undefined) return key;
+      return typeof v === 'function' ? v(a, b) : v;
+    }
+
+    function kindLabel(kind) {
+      return kind === 'user' ? T('editUser') : kind === 'assistant' ? T('editAssistant') : kind === 'reasoning' ? T('editReasoning') : T('editGeneric');
+    }
+    function kindWhat(kind) {
+      return kind === 'user' ? T('labelUser') : kind === 'assistant' ? T('labelAssistant') : T('labelReasoning');
+    }
+    function setEditButton(btn, kind) {
+      const label = kindLabel(kind);
+      btn.textContent = label;
+      // 三个键的悬停恢复原版：编辑你说的话 / 编辑回复正文 / 编辑这段思考
+      btn.title = kind === 'user' ? T('titleUser') : kind === 'assistant' ? T('titleAssistant') : T('thinkingTitle');
+      return btn;
+    }
 
     function textOf(el) {
       if (!el) return '';
@@ -25,7 +220,7 @@ window.__ModuleLoader__.load({
       const r = await fetch(API + path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(Object.assign({ lang: currentLang() }, payload)),
       });
       return r.json().catch(() => ({ ok: false, error: 'HTTP ' + r.status }));
     }
@@ -43,8 +238,6 @@ window.__ModuleLoader__.load({
       ].join(';');
       return b;
     }
-
-    const LABEL = { user: '你说的话', assistant: '回复正文', reasoning: '思考', tool: '工具输出', deliverable: '文件说明' };
 
     // 页面节点上带 data-chat-turn：第几轮。轮次只在一条会话里唯一，配上会话号就够定位了
     function turnOf(el) {
@@ -98,6 +291,49 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    // 等折叠展开后正文出现：MutationObserver + 帧回调，不用定时器
+    function waitForContent(scopeEl) {
+      return new Promise((resolve) => {
+        const ready = () => !!(scopeEl.querySelector && scopeEl.querySelector('[data-markdown-variant]'));
+        if (ready()) return resolve(true);
+        let mo = null, frames = 0, done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          try { if (mo) mo.disconnect(); } catch (_) {}
+          resolve(true);
+        };
+        try {
+          mo = new MutationObserver(() => { if (ready()) finish(); });
+          mo.observe(scopeEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] });
+        } catch (_) {}
+        const nudge = () => {
+          if (ready() || ++frames > 60) return finish();
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(nudge);
+          else finish();
+        };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(nudge);
+      });
+    }
+
+    // 同一步里的第几个思考块：DOM 顺序与日志里 reasoning 块的顺序一致
+    function reasoningIndexOf(el) {
+      const keyOf = (n) => {
+        for (let i = 0; i < 20 && n; i++) {
+          const k = n.getAttribute && n.getAttribute('data-chat-node-key');
+          if (k) return k;
+          n = n.parentElement;
+        }
+        return null;
+      };
+      const group = el.closest && el.closest('[data-chat-group-part="reasoning"]');
+      if (!group) return undefined;
+      const mine = keyOf(group);
+      if (!mine) return undefined;
+      const all = [...document.querySelectorAll('[data-chat-group-part="reasoning"]')].filter((n) => keyOf(n) === mine);
+      return all.indexOf(group);
+    }
+
     // 页面上的会话号（全局唯一），用来把搜索钉死在这一条会话里
     function sessionOf(el) {
       let n = el;
@@ -112,12 +348,21 @@ window.__ModuleLoader__.load({
       return v && v !== 'undefined' ? v : undefined;
     }
 
-    let toastTimer = 0;
+    // toast 用 CSS 动画 + animationend 收尾，不用定时器
+    function ensureToastStyle() {
+      if (document.querySelector('style[data-msg-edit-toast-style]')) return;
+      const st = document.createElement('style');
+      st.setAttribute('data-msg-edit-toast-style', '');
+      st.textContent = '@keyframes msg-edit-toast-out{from{opacity:1}to{opacity:0}}';
+      (document.head || document.documentElement).appendChild(st);
+    }
     function toast(msg, bad) {
+      ensureToastStyle();
       let el = document.querySelector('[data-msg-edit-toast]');
       if (!el) {
         el = document.createElement('div');
         el.setAttribute('data-msg-edit-toast', '');
+        el.addEventListener('animationend', () => { try { el.remove(); } catch (_) {} });
         document.body.appendChild(el);
       }
       el.textContent = msg;
@@ -127,8 +372,18 @@ window.__ModuleLoader__.load({
         'font-size:13px', 'line-height:1.4', 'box-shadow:0 6px 20px rgba(0,0,0,.22)',
         'background:' + (bad ? '#7f1d1d' : '#1f2937'), 'color:#fff',
       ].join(';');
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { try { el.remove(); } catch (_) {} }, bad ? 6000 : 2600);
+      // 用动画完成事件收尾（Web Animations API），不用定时器
+      const ms = bad ? 6000 : 2600;
+      try {
+        if (typeof el.animate === 'function') {
+          try { el.getAnimations().forEach((a) => { try { a.cancel(); } catch (_) {} }); } catch (_) {}
+          const anim = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'linear', fill: 'forwards' });
+          if (anim && anim.finished) anim.finished.then(() => { try { el.remove(); } catch (_) {} }).catch(() => {});
+        } else {
+          void el.offsetWidth;
+          el.style.animation = 'msg-edit-toast-out ' + (ms / 1000) + 's linear forwards';
+        }
+      } catch (_) {}
     }
 
     // 找真正装着文字的节点
@@ -152,19 +407,36 @@ window.__ModuleLoader__.load({
       closeEditor();
       const target = pickTextEl(anchorEl);
       if (!target) return;
+      // 字号/行高/字体族跟着 DSH 当前设置走：取目标正文的实际计算样式（思考块与回复各自不同）
+      let cs = null;
+      try { cs = getComputedStyle(target); } catch (_) { cs = null; }
+      const fontFamily = cs && cs.fontFamily ? cs.fontFamily : 'inherit';
+      const fontSize = cs && cs.fontSize ? cs.fontSize : 'inherit';
+      const lineHeight = cs && cs.lineHeight && cs.lineHeight !== 'normal' ? cs.lineHeight : '1.55';
+      const fontStyle = 'font-family:' + fontFamily + ';font-size:' + fontSize + ';line-height:' + lineHeight + ';';
       hiddenBtns = [...document.querySelectorAll(BTN_SEL)].map((b) => [b, b.style.display]);
       for (const [b] of hiddenBtns) { try { b.style.display = 'none'; } catch (_) {} }
       const rect = target.getBoundingClientRect();
       const minH = Math.max(60, Math.min(rect.height || 0, 4000));
       const isImg = String(target.tagName || '').toUpperCase() === 'IMG';
 
+      // 宽度跟着“这条用户消息气泡”走（不撑满整行）；窗口/栏变化时同步重算宽度与高度。
+      let rowEl = null, bubbleEl = null, onResize = null, resizeObserver = null;
+      let bubbleW = 0;
+      try {
+        rowEl = target.closest ? target.closest('[data-chat-turn]') : null;
+        bubbleEl = target.closest ? target.closest('[data-message-bubble]') : null;
+        if (bubbleEl) bubbleW = Math.floor(bubbleEl.getBoundingClientRect().width);
+      } catch (_) { bubbleEl = null; bubbleW = 0; }
+      const widthStyle = bubbleW > 0 ? ('width:' + bubbleW + 'px;max-width:' + bubbleW + 'px') : 'width:100%';
+
       const wrap = document.createElement('div');
       wrap.setAttribute('data-msg-edit-box', '');
       wrap.setAttribute('data-msg-edit-active', '');
       wrap.style.cssText = [
-        'display:flex', 'flex-direction:column', 'gap:6px', 'width:100%', 'box-sizing:border-box',
+        'display:flex', 'flex-direction:column', 'gap:6px', widthStyle, 'box-sizing:border-box',
         'padding:6px', 'border-radius:10px', 'border:1px solid #fde68a',
-        'background:var(--dsw-static-neutral-50,#fff)', 'color:inherit',
+        'background:var(--dsw-static-neutral-50,#fff)', 'color:inherit', fontStyle,
       ].join(';');
 
       const bar = document.createElement('div');
@@ -173,9 +445,9 @@ window.__ModuleLoader__.load({
       tip.textContent = hint || '';
       tip.style.cssText = 'margin-right:auto;font-size:11px;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
       // 还原：有保存记录时撤销那一次保存；没有记录时把框里的字退回原文。
-      const revert = mkButton('还原', onRestore ? '还原成发消息之前的内容（丢弃所有保存的草稿）' : '恢复成编辑之前的内容');
-      const cancel = mkButton('关闭', '不保存，退出编辑');
-      const ok = mkButton('保存', '写入会话日志（重启 DSH 后生效）');
+      const revert = mkButton(T('restore'), onRestore ? T('restoreTitleDraft') : T('restoreTitleLocal'));
+      const cancel = mkButton(T('close'), T('closeTitle'));
+      const ok = mkButton(T('save'), T('saveTitle'));
       revert.style.margin = '0';
       cancel.style.margin = '0';
       ok.style.margin = '0';
@@ -186,8 +458,8 @@ window.__ModuleLoader__.load({
       ta.value = original;
       ta.setAttribute('enterkeyhint', 'done');
       ta.style.cssText = [
-        'display:block', 'width:100%', 'box-sizing:border-box', 'font:inherit', 'font-size:16px',
-        'line-height:1.55', 'padding:6px 8px', 'border:0', 'outline:0', 'border-radius:8px',
+        'display:block', 'width:100%', 'box-sizing:border-box', fontStyle,
+        'padding:6px 8px', 'border:0', 'outline:0', 'border-radius:8px',
         'background:transparent', 'color:inherit', 'resize:none', 'overflow:hidden', 'min-height:52px',
       ].join(';');
       wrap.appendChild(bar); wrap.appendChild(ta);
@@ -201,17 +473,37 @@ window.__ModuleLoader__.load({
       const savedDisplay = target.style.display;
       try { target.style.display = 'none'; } catch (_) {}
       try { target.insertAdjacentElement('afterend', wrap); } catch (_) { document.body.appendChild(wrap); }
-      restoreFn = () => { try { target.style.display = savedDisplay; } catch (_) {} };
+      restoreFn = () => {
+        try { target.style.display = savedDisplay; } catch (_) {}
+        try { if (onResize) window.removeEventListener('resize', onResize); } catch (_) {}
+        try { if (resizeObserver) resizeObserver.disconnect(); } catch (_) {}
+      };
 
       fit();
+      // 行宽/窗口变化时实时跟随：气泡宽度同步 + 高度重算
+      const syncWidth = () => {
+        try {
+          if (!bubbleEl) return;
+          const w = Math.floor(bubbleEl.getBoundingClientRect().width);
+          if (w > 0 && w !== bubbleW) { bubbleW = w; wrap.style.width = w + 'px'; wrap.style.maxWidth = w + 'px'; }
+        } catch (_) {}
+      };
+      onResize = () => { syncWidth(); fit(); };
+      try { window.addEventListener('resize', onResize); } catch (_) {}
+      try {
+        if (typeof ResizeObserver === 'function' && (bubbleEl || rowEl)) {
+          resizeObserver = new ResizeObserver(() => { syncWidth(); fit(); });
+          resizeObserver.observe(bubbleEl || rowEl);
+        }
+      } catch (_) { resizeObserver = null; }
       const save = () => { const v = ta.value; closeEditor(); onSave(v); };
       // 还原：退回到点编辑之前的原文。此刻日志还没被动过，所以只动框里的字，不写盘
       const restore = () => {
-        if (ta.value === original) { toast('已经是编辑前的内容'); return; }
+        if (ta.value === original) { toast(T('already')); return; }
         ta.value = original;
         fit();
         try { const n = ta.value.length; ta.focus(); ta.setSelectionRange(n, n); } catch (_) {}
-        toast('已还原成编辑前的内容');
+        toast(T('restored'));
       };
       ok.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); save(); });
       revert.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (onRestore) onRestore(); else restore(); });
@@ -221,14 +513,17 @@ window.__ModuleLoader__.load({
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEditor(); }
         else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); save(); }
       });
-      setTimeout(() => {
+      // 布局稳定后再聚焦/补算高度：两帧回调，不用定时器
+      const settle = () => {
         try {
           ta.focus();
           const n = ta.value.length;
           ta.setSelectionRange(n, n);
           fit();
         } catch (_) {}
-      }, 0);
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(settle));
+      else queueMicrotask(settle);
     }
 
     // 写完立刻在页面上显示新内容（内存提示，不依赖重启）
@@ -243,11 +538,19 @@ window.__ModuleLoader__.load({
 
     // 点编辑：先向宿主要“日志里的原文”（顺带把是第几条定死），框里显示的就是文件内容
     async function doEdit(host, opts) {
-      const boxTarget = pickTextEl(opts.target || host);
+      const targetEl = opts.target || host;
+      // 思考行默认折叠：先展开再找正文。否则找不到正文、退回到整行，
+      // 保存时会把「思考」这个折叠头一起抹掉（看起来就是“框没了”）。
+      if (opts.field === 'reasoning') {
+        try {
+          const closed = targetEl.querySelector ? targetEl.querySelector('[data-disclosure-row][aria-expanded="false"]') : null;
+          if (closed && typeof closed.click === 'function') { closed.click(); await waitForContent(targetEl); }
+        } catch (_) {}
+      }
+      const boxTarget = pickTextEl(targetEl);
       const domText = textOf(boxTarget);
       const ask = { kind: opts.kind, field: opts.field, text: domText.slice(0, 200) };
       // 锚点优先：用户消息 id / 助手 轮次+步号；拿不到才退回轮内序号。
-      const targetEl = opts.target || host;
       if (opts.field === 'content' || opts.field === 'text') {
         if (opts.kind === 'assistant') {
           const a = anchorOf(targetEl, 'assistant');
@@ -271,17 +574,21 @@ window.__ModuleLoader__.load({
       if (Number.isInteger(tv)) ask.turn = tv;
       if (Number.isInteger(opts.fileIndex)) ask.fileIndex = opts.fileIndex;
       if (opts.field === 'reasoning') {
-        const step = opts.target || host;
-        const bodyEl = step && step.querySelector ? step.querySelector('[data-markdown-variant], [data-chat-flow-kind="assistant-text"]') : null;
+        // 精确定位：同一步里的「第几个思考块」，不靠文字猜
+        const a = anchorOf(targetEl, 'assistant');
+        if (a) { ask.turn = a.turn; ask.step = a.step; }
+        const ri = reasoningIndexOf(targetEl);
+        if (Number.isInteger(ri)) ask.reasonIndex = ri;
+        const bodyEl = targetEl && targetEl.querySelector ? targetEl.querySelector('[data-markdown-variant], [data-chat-flow-kind="assistant-text"]') : null;
         const anchorText = textOf(bodyEl);
         if (anchorText) ask.anchor = anchorText.slice(0, 200);
       }
       const got = await post('/read', ask);
       if (!got || got.ok !== true) {
-        toast('打不开这条内容：' + ((got && got.error) || '未知'), true);
+        toast(T('cantOpen') + ((got && got.error) || T('unknown')), true);
         return;
       }
-      overEditor(boxTarget, got.text, 'Ctrl+Enter 保存 · Esc 关闭', async (next) => {
+      overEditor(boxTarget, got.text, T('hint'), async (next) => {
         const res = await post('/edit', {
           kind: opts.kind, field: opts.field,
           session: got.session, seq: got.seq, blockIndex: got.blockIndex,
@@ -293,7 +600,7 @@ window.__ModuleLoader__.load({
           showNow(boxTarget, next);
           return;
         }
-        toast('失败：' + (res.error || '未知'), true);
+        toast(T('failed') + (res.error || T('unknown')), true);
       }, got.undo === undefined ? null : async () => {
         const res = await post('/edit', {
           kind: opts.kind, field: opts.field,
@@ -306,61 +613,98 @@ window.__ModuleLoader__.load({
           showNow(boxTarget, got.undo);
           return;
         }
-        toast('还原失败：' + (res.error || '未知'), true);
+        toast(T('restoreFailed') + (res.error || T('unknown')), true);
       });
     }
 
+    // 用户消息底部的一条横向动作行：换图键与「修改输入」同排，不各占一行
+    function userBar(host) {
+      if (!host) return null;
+      for (const c of host.children || []) {
+        if (c.hasAttribute && c.hasAttribute('data-msg-edit-bar')) return c;
+      }
+      const bar = document.createElement('div');
+      bar.setAttribute('data-msg-edit-bar', '');
+      bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center;width:100%';
+      host.appendChild(bar);
+      return bar;
+    }
+
     function place(host, opts) {
-      if (!host || host.querySelector(BTN_SEL)) return;
-      const btn = mkButton('编辑', '编辑' + (LABEL[opts.kind] || '这段内容'));
+      if (!host) return;
+      const existing = host.querySelector('[data-msg-edit-kind="' + opts.kind + '"]');
+      if (existing) { setEditButton(existing, opts.kind); return; }
+      const btn = mkButton(kindLabel(opts.kind), '');
+      btn.setAttribute('data-msg-edit-kind', opts.kind);
+      setEditButton(btn, opts.kind);
       btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doEdit(host, opts); });
-      host.appendChild(btn);
+      if (opts.kind === 'user') {
+        btn.style.margin = '0';
+        userBar(host).appendChild(btn);
+      } else {
+        host.appendChild(btn);
+      }
     }
 
     function inject() {
       try {
         if (document.querySelector(BUSY)) return; // 正在编辑时不再插按钮
+        // 只扫会话内容区，不扫整个 body（侧栏、设置面板不参与）
+        const scope = document.querySelector('[data-conversation-content]') || document;
         // 1. 用户气泡
-        for (const bubble of document.querySelectorAll('[data-message-bubble]')) {
+        for (const bubble of scope.querySelectorAll('[data-message-bubble]')) {
           const row = bubble.parentElement;
-          if (!row || row.querySelector(BTN_SEL)) continue;
+          if (!row) continue;
           place(row, { kind: 'user', field: 'text', target: bubble });
         }
         // 2. 助手正文
-        for (const step of document.querySelectorAll('[data-chat-node-key*="assistant-step"]')) {
+        for (const step of scope.querySelectorAll('[data-chat-node-key*="assistant-step"]')) {
           // 思考部分由下面的“编辑思考”负责，别把改正文的“编辑”先塞进思考块。
           const part = step.closest('[data-chat-group-part]');
           if (part && part.getAttribute('data-chat-group-part') === 'reasoning') continue;
-          if (step.querySelector(BTN_SEL)) continue;
+          const existing = step.querySelector('[data-msg-edit-kind="assistant"]');
+          if (existing) { setEditButton(existing, 'assistant'); continue; }
           const tail = step.querySelector('[data-turn-tail]');
           place(tail || step, { kind: 'assistant', field: 'content', target: step });
         }
-        // 3. 工具输出
-        for (const card of document.querySelectorAll('[data-chat-flow-kind="tool-result"]')) {
-          if (card.querySelector(BTN_SEL)) continue;
-          place(card, { kind: 'tool', field: 'content', target: card });
-        }
-        // 4. 思考块：只给最外层
-        for (const think of document.querySelectorAll('[data-chat-group-part="reasoning"]')) {
+        // 3. 思考块：只给最外层
+        for (const think of scope.querySelectorAll('[data-chat-group-part="reasoning"]')) {
           let anc = think.parentElement, nested = false;
           while (anc) { if (anc.getAttribute && anc.getAttribute('data-chat-group-part') === 'reasoning') { nested = true; break; } anc = anc.parentElement; }
-          if (nested || think.querySelector(BTN_SEL)) continue;
+          if (nested) continue;
           const host = think.firstElementChild || think;
-          const btn = mkButton('编辑思考', '编辑这段思考');
+          const existing = host.querySelector('[data-msg-edit-kind="reasoning"]') || think.querySelector('[data-msg-edit-kind="reasoning"]');
+          if (existing) { setEditButton(existing, 'reasoning'); continue; }
+          const btn = mkButton(kindLabel('reasoning'), '');
+          btn.setAttribute('data-msg-edit-kind', 'reasoning');
+          setEditButton(btn, 'reasoning');
           btn.style.marginLeft = 'auto';
           btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doEdit(think, { kind: 'assistant', field: 'reasoning', target: think }); });
           host.appendChild(btn);
         }
-        // 5. 用户消息里的图片：改名 / 换图
-        for (const row of document.querySelectorAll('[data-message-attachments]')) {
+        // 4. 用户消息里的图片：换图键跟其它按键一样排在消息下方（不是叠在图片行里）
+        for (const row of scope.querySelectorAll('[data-message-attachments]')) {
           const imgs = [...row.querySelectorAll('img')];
+          if (imgs.length === 0) continue;
           const box = row.parentElement;
           const bubble = box && box.querySelector('[data-message-bubble]');
-          if (!bubble || imgs.length === 0) continue;
+          const host = (bubble && bubble.parentElement) || box || row;
+          // 换图键与「修改输入」同放在一条横向动作行里，行本身在消息下方
+          const bar = userBar(host);
+          const anchor = bar.querySelector(BTN_SEL + ':not([data-msg-edit-img])');
+          // 图片变少时收掉多余的旧键
+          for (const old of bar.querySelectorAll('[data-msg-edit-img]')) {
+            if (Number(old.getAttribute('data-msg-edit-img')) >= imgs.length) old.remove();
+          }
           imgs.forEach((img, idx) => {
-            if (row.querySelector('[data-msg-edit-img="' + idx + '"]')) return;
-            const swapBtn = mkButton('替换', '替换成另一张图（会先把新图存进附件库）');
+            const label = T('image', idx + 1);
+            const title = label + T('colon') + T('imageTitle');
+            let swapBtn = bar.querySelector('[data-msg-edit-img="' + idx + '"]');
+            if (swapBtn) { swapBtn.textContent = label; swapBtn.title = title; return; }
+            swapBtn = mkButton(label, title);
+            swapBtn.style.margin = '0';
             swapBtn.setAttribute('data-msg-edit-img', String(idx));
+            swapBtn.setAttribute('data-msg-edit-kind', 'image');
             swapBtn.addEventListener('click', (e) => {
               e.preventDefault(); e.stopPropagation();
               const pick = document.createElement('input');
@@ -373,50 +717,29 @@ window.__ModuleLoader__.load({
                 reader.onload = async () => {
                   const dataUrl = String(reader.result || '');
                   const comma = dataUrl.indexOf(',');
-                  if (comma < 0) { toast('读不到这张图', true); return; }
+                  if (comma < 0) { toast(T('cantReadImage'), true); return; }
                   const sid = sessionOf(bubble);
                   const tv = turnOf(bubble);
                   const res = await post('/edit', { kind: 'image', field: 'replace', session: sid, turn: tv, text: textOf(bubble).slice(0, 200), imageIndex: idx, image: { mediaType: file.type || 'image/png', name: file.name, base64: dataUrl.slice(comma + 1) } });
-                  const why = res.purged && (res.purged.deleted ? '，旧图已删除' : (res.purged.reason ? '，旧图保留（' + res.purged.reason + '）' : ''));
-                  if (res.ok) { try { img.style.visibility = ''; img.src = dataUrl; } catch (_) {} }
-                  toast(res.ok ? '已换图（新对象 ' + String(res.newRef || '').slice(0, 18) + '…' + why + '），页面已更新' : '失败：' + (res.error || '未知'), !res.ok);
+                  const why = res.purged && (res.purged.deleted ? T('whyDeleted') : (res.purged.reason ? T('whyKept', res.purged.reason) : ''));
+                  if (res.ok) {
+                    // 重新从 DOM 里取这张图，React 重渲染后闭包里的 img 可能已失效
+                    const now = [...row.querySelectorAll('img')];
+                    const target = now[idx] || img;
+                    try { target.style.visibility = ''; target.src = dataUrl; } catch (_) {}
+                  }
+                  toast(res.ok ? T('imageReplaced', String(res.newRef || '').slice(0, 18), why) : T('failed') + (res.error || T('unknown')), !res.ok);
                 };
                 reader.readAsDataURL(file);
               });
               pick.click();
             });
-            row.appendChild(swapBtn);
+            if (anchor && anchor.parentElement === bar) bar.insertBefore(swapBtn, anchor);
+            else bar.appendChild(swapBtn);
           });
-        }
-        // 6. 交付文件卡片
-        const presented = [...document.querySelectorAll('[data-presented-file]')];
-        for (const row of presented) {
-          if (row.querySelector(BTN_SEL)) continue;
-          const fi = Math.max(0, presented.indexOf(row));
-          const btn = mkButton('编辑', '编辑这张卡片的说明');
-          btn.style.position = 'absolute';
-          btn.style.right = '6px';
-          btn.style.top = '6px';
-          btn.style.margin = '0';
-          btn.style.zIndex = '2';
-          btn.addEventListener('click', async (e) => {
-            e.preventDefault(); e.stopPropagation();
-            const descEl = row.querySelector('[data-presented-description]');
-            const current = textOf(descEl || row);
-            const sid = sessionOf(row);
-            const tv = turnOf(row);
-            const got = await post('/read', { kind: 'deliverable', field: 'description', session: sid, turn: tv, fileIndex: fi, text: current.slice(0, 200) });
-            if (!got || got.ok !== true) { toast('打不开这张卡片：' + ((got && got.error) || '未知'), true); return; }
-            overEditor(descEl || row, got.text, '这张卡片的说明 · Ctrl+Enter 保存', async (next) => {
-              const res = await post('/edit', { kind: 'deliverable', field: 'description', session: got.session, seq: got.seq, blockIndex: got.blockIndex, newText: next });
-              if (res.ok) showNow(descEl || row, next);
-              toast(res.ok ? '已改写卡片说明（seq ' + res.seq + '），页面已更新' : '失败：' + (res.error || '未知'), !res.ok);
-            });
-          });
-          row.appendChild(btn);
         }
       } catch (err) {
-        try { console.warn('[dsh-msg-edit] 注入失败', err); } catch (_) {}
+        try { console.warn('[dsh-msg-edit] inject failed', err); } catch (_) {}
       }
     }
 
@@ -424,8 +747,50 @@ window.__ModuleLoader__.load({
       inject: [],
       apply() {
         inject();
-        const mo = new MutationObserver(() => inject());
+        // 合并到一帧最多扫一次；只对“跟消息有关”的新节点触发，插件自己的节点不触发
+        let queued = false;
+        const schedule = () => {
+          if (queued) return;
+          queued = true;
+          const run = () => { queued = false; inject(); };
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+          else if (typeof queueMicrotask === 'function') queueMicrotask(run);
+          else Promise.resolve().then(run);
+        };
+        const relevant = (n) => {
+          try {
+            if (!n || n.nodeType !== 1) return false;
+            if (n.hasAttribute && (n.hasAttribute('data-msg-edit-btn') || n.hasAttribute('data-msg-edit-img') || n.hasAttribute('data-msg-edit-box'))) return false;
+            if (n.closest && n.closest('[data-msg-edit-box]')) return false;
+            if (n.matches && n.matches('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments]')) return true;
+            if (n.querySelector && n.querySelector('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments]')) return true;
+            // 图片画廊是异步挂载的：图片本身不带上表选择器，但它的祖先在消息轮次里
+            if (n.isConnected && n.matches && n.matches('img') && n.closest && n.closest('[data-chat-turn]')) return true;
+            if (n.isConnected && n.querySelector && n.querySelector('img') && n.closest && n.closest('[data-chat-turn]')) return true;
+          } catch (_) {}
+          return false;
+        };
+        const mo = new MutationObserver((records) => {
+          for (const rec of records) {
+            for (const n of rec.addedNodes) {
+              if (relevant(n)) { schedule(); return; }
+            }
+            // 我们自己插的按钮被 React 重渲染抹掉时，也要补回来（只认自己的节点）
+            for (const n of rec.removedNodes) {
+              if (!n || n.nodeType !== 1) continue;
+              try {
+                if (n.hasAttribute('data-msg-edit-btn') || n.hasAttribute('data-msg-edit-img') || n.hasAttribute('data-msg-edit-box')
+                  || (n.querySelector && n.querySelector('[data-msg-edit-btn],[data-msg-edit-img],[data-msg-edit-box]'))) { schedule(); return; }
+              } catch (_) {}
+            }
+          }
+        });
         mo.observe(document.body, { childList: true, subtree: true });
+        // DSH 切语言时只改 documentElement.lang；跟着把已有按钮的文案刷新一遍
+        try {
+          const langMo = new MutationObserver(() => schedule());
+          langMo.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+        } catch (_) {}
       },
     };
   },

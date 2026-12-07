@@ -1,19 +1,17 @@
 # dsh-msg-edit
 
-给 DSH 会话界面加「编辑」：用户正文、助手正文、助手思考、工具输出、图片、交付卡片都能就地改写，改动直接落进会话日志本身，而不是只改界面。撤回已移除。
+给 DSH 会话界面加「编辑」：用户正文、助手正文、助手思考、用户图片能就地改写，改动直接落进会话日志本身，而不是只改界面。工具输出与交付卡片不参与。
 
-当前版本 `0.1.0`，对应本机装的那一份（`link:/root/.dsh/plugin-src/dsh-msg-edit`）。
+当前版本 `0.1.0`，装在本机 profile 的 `node_modules/dsh-msg-edit`（junction 指向插件源目录）；代码里不写死任何绝对路径，数据目录按 `DSH_HOME` → `HOME` → `os.homedir()` 逐级解析，其余读取相对它拼接。
 
 ## 它做了什么
 
 | 位置 | 按钮 | 行为 |
 |---|---|---|
-| 用户气泡左侧 | 编辑 | 改写这条用户消息的正文（inbox 里的那份，模型真正读到的内容） |
-| 助手回复的动作行 / 节点末尾 | 编辑 | 改写这条回复的 `text` 块 |
+| 用户气泡左侧 | 修改输入 | 改写这条用户消息的正文（inbox 里的那份，模型真正读到的内容） |
+| 助手回复的动作行 / 节点末尾 | 编辑回复 | 改写这条回复的 `text` 块 |
 | 思考块头部右侧 | 编辑思考 | 改写这条回复的 `reasoning` 块 |
-| 工具结果卡片 | 编辑 | 改写工具输出的正文 |
-| 对话里的图片 | 换图 / 改名 | 替换图片附件或改显示名 |
-| 交付卡片 | 编辑 | 改文件说明或路径 |
+| 对话里的图片 | 换图 | 换成另一张图（先存进附件库，再改日志里的引用）；按键与「修改输入」同一条动作行，排在消息下方，不压图片/正文 |
 
 点「编辑」后正文**原地变成输入框**，不浮层、不弹窗；保存写入日志，还原退回编辑前的原文。改写的是 `$DSH_HOME/sessions/<workspace>/<session>/session.v4.jsonl.zstd`，**改完要重启 DSH 才看得到效果**。
 
@@ -34,10 +32,10 @@
 | 方法 | 路径 | 入参 | 说明 |
 |---|---|---|---|
 | GET | `/sessions` | — | 列出活动会话（id、是否运行中） |
-| POST | `/read` | `kind`, `field`, `text`, `session?`, `turn?`, `step?`, `index?`, `msgId?`, `fileIndex?`, `blockIndex?` | 定位事件并交还原文；返回 `seq`、`blockIndex` 与可用的还原点 |
-| POST | `/edit` | `kind`, `field`, `seq`, `session`, `blockIndex?`, `newText?`, `image?`, `imageIndex?`, `fileIndex?`, `dry?`, `restore?` | 改写正文/思考/工具输出、换图、改交付说明；`dry` 只报告 |
+| POST | `/read` | `kind`, `field`, `text`, `session?`, `turn?`, `step?`, `index?`, `msgId?`, `blockIndex?` | 定位事件并交还原文；返回 `seq`、`blockIndex` 与可用的还原点 |
+| POST | `/edit` | `kind`, `field`, `seq`, `session`, `blockIndex?`, `newText?`, `image?`, `imageIndex?`, `fileIndex?`, `dry?`, `restore?` | 改写正文/思考、换图；`dry` 只报告 |
 
-`kind` 可取 `user`、`assistant`、`tool`、`image`、`deliverable`；助手思考用 `field: 'reasoning'`，其余正文是 `'text'`。成功的写操作返回 `needRestart: true`。找不到内容是 404，找不到块或会话正在运行是 409。
+`kind` 可取 `user`、`assistant`、`image`；助手思考用 `field: 'reasoning'`，其余正文是 `'text'`。成功的写操作返回 `needRestart: true`。找不到内容是 404，找不到块或会话正在运行是 409。
 
 ## 命令行
 
@@ -71,6 +69,8 @@ dsh plugin --profile web add /path/to/dsh-msg-edit
 
 ## 已知边界
 
-- 只在 DSH Web 界面上生效：客户端靠 `data-message-bubble`、`data-chat-node-key*="assistant-step"`、`data-chat-group-part="reasoning"`、`data-chat-flow-kind="tool-result"`、`data-turn-tail` 这些 DOM 标记定位，界面结构变了就找不到
+- 只在 DSH Web 界面上生效：客户端靠 `data-message-bubble`、`data-chat-node-key*="assistant-step"`、`data-chat-group-part="reasoning"`、`data-turn-tail` 这些 DOM 标记定位，界面结构变了就找不到
 - 优先用界面节点自带的锚点（用户消息 id、助手轮次+步号）精确定位；虚拟列表只渲染一部分时退回轮内序号，并用界面文字前 6 字复核，对不上就 404，不改错消息
+- 会话日志是多帧 zstd（第 1 帧只装题头，之后事件各起帧）；读日志必须逐帧解，只用一次性解压会只剩题头、看起来“一条消息都没有”
 - 改写后必须重启 DSH；跨进程同时写同一份日志时只靠 DSH 的写租约，命令行直写不做锁
+- 换图键排在用户消息下方的动作行里（与「修改输入」同排）；多张图按 DOM 顺序标成 替换1 / 替换2 …，图多时动作行会换行但仍不覆盖正文

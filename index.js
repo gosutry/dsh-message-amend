@@ -2,15 +2,129 @@
 // 安全约定：不写备份；干跑只报告；写入必须拿 DSH 的写租约、写完用只读句柄回验、失败原样回滚。
 import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
 const PREFIX = '/dsh-msg-edit';
 export const name = 'dsh-msg-edit';
 export const inject = ['webServer', 'connection', 'sessions', 'sessionPersistence', 'attachments', 'agents'];
 
-const HOME = process.env.DSH_HOME || join(process.env.HOME || '/root', '.dsh');
+// DSH 的 8 种语言：de / en / es / fr / ja / pt / ru / zh；宿主按客户端带来的 lang 回话
+const SERVER_I18N = {
+  zh: {
+    imageNoText: '图片不支持取原文', notFound: '没有找到这条内容',
+    ambiguous: '多个会话都匹配，请指定 session', unsupported: '不支持这个类型',
+    noBlock: '这条内容里没有可编辑的块', unsupportedEdit: (k) => '不支持编辑这个类型：' + k,
+    missingSeq: '缺少 seq，请先调用 /read 取原文', running: '这条会话正在运行，等它空闲再改',
+    noInsert: '这条消息里没有可编辑的插入项', noImageIndex: (i) => '这条消息里没有第 ' + i + ' 张图片',
+    onlyReplace: '这里只能换图，不支持改名', noBytes: '没有收到新图片的字节',
+    noAttachments: '没有附件服务，换不了图', saveFailed: (m) => '新图片存不进去：' + m,
+    noWant: (w) => '这条内容里没有可编辑的 ' + w + ' 块', noRoute: (p) => '没有这条路由：' + p,
+    noRef: '没有引用 id', kept: '仍被其他消息引用，保留',
+  },
+  en: {
+    imageNoText: 'Image has no text to read', notFound: 'Content not found',
+    ambiguous: 'Multiple sessions matched; specify session', unsupported: 'Unsupported type',
+    noBlock: 'No editable block in this content', unsupportedEdit: (k) => 'Unsupported edit type: ' + k,
+    missingSeq: 'Missing seq; call /read first', running: 'This session is running; wait until idle before editing',
+    noInsert: 'No editable inserted item in this message', noImageIndex: (i) => 'No image ' + i + ' in this message',
+    onlyReplace: 'Only image replacement is supported here; renaming is not', noBytes: 'No bytes received for the new image',
+    noAttachments: 'Attachment service unavailable; cannot replace image', saveFailed: (m) => 'Failed to save the new image: ' + m,
+    noWant: (w) => 'No editable ' + w + ' block in this content', noRoute: (p) => 'No such route: ' + p,
+    noRef: 'No reference id', kept: 'Still referenced by other messages; kept',
+  },
+  es: {
+    imageNoText: 'La imagen no tiene texto que leer', notFound: 'Contenido no encontrado',
+    ambiguous: 'Varias sesiones coinciden; especifica session', unsupported: 'Tipo no compatible',
+    noBlock: 'No hay bloque editable en este contenido', unsupportedEdit: (k) => 'Tipo de edición no compatible: ' + k,
+    missingSeq: 'Falta seq; llama primero a /read', running: 'Esta sesión está en ejecución; espera a que esté libre para editar',
+    noInsert: 'No hay elemento insertado editable en este mensaje', noImageIndex: (i) => 'No hay imagen ' + i + ' en este mensaje',
+    onlyReplace: 'Aquí solo se puede reemplazar la imagen; no se admite renombrar', noBytes: 'No se recibieron bytes de la nueva imagen',
+    noAttachments: 'Servicio de adjuntos no disponible; no se puede reemplazar la imagen', saveFailed: (m) => 'No se pudo guardar la nueva imagen: ' + m,
+    noWant: (w) => 'No hay bloque editable ' + w + ' en este contenido', noRoute: (p) => 'No existe esta ruta: ' + p,
+    noRef: 'Sin id de referencia', kept: 'Aún referenciada por otros mensajes; se conserva',
+  },
+  fr: {
+    imageNoText: 'L’image n’a pas de texte à lire', notFound: 'Contenu introuvable',
+    ambiguous: 'Plusieurs sessions correspondent ; précisez session', unsupported: 'Type non pris en charge',
+    noBlock: 'Aucun bloc modifiable dans ce contenu', unsupportedEdit: (k) => 'Type de modification non pris en charge : ' + k,
+    missingSeq: 'seq manquant ; appelez d’abord /read', running: 'Cette session est en cours d’exécution ; attendez qu’elle soit libre pour modifier',
+    noInsert: 'Aucun élément inséré modifiable dans ce message', noImageIndex: (i) => 'Aucune image ' + i + ' dans ce message',
+    onlyReplace: 'Ici, seule l’image peut être remplacée ; le renommage n’est pas pris en charge', noBytes: 'Aucun octet reçu pour la nouvelle image',
+    noAttachments: 'Service de pièces jointes indisponible ; impossible de remplacer l’image', saveFailed: (m) => 'Impossible d’enregistrer la nouvelle image : ' + m,
+    noWant: (w) => 'Aucun bloc ' + w + ' modifiable dans ce contenu', noRoute: (p) => 'Aucune route : ' + p,
+    noRef: 'Aucun id de référence', kept: 'Encore référencée par d’autres messages ; conservée',
+  },
+  ja: {
+    imageNoText: '画像には読むべき本文がありません', notFound: 'この内容が見つかりません',
+    ambiguous: '複数のセッションが一致しました。session を指定してください', unsupported: 'この種類には対応していません',
+    noBlock: 'この内容に編集できるブロックがありません', unsupportedEdit: (k) => 'この編集種類には対応していません：' + k,
+    missingSeq: 'seq がありません。先に /read を呼んでください', running: 'このセッションは実行中です。空いてから編集してください',
+    noInsert: 'このメッセージに編集できる挿入項目がありません', noImageIndex: (i) => 'このメッセージに ' + i + ' 枚目の画像がありません',
+    onlyReplace: 'ここでは画像の差し替えだけできます。名前変更には対応していません', noBytes: '新しい画像のバイトを受信していません',
+    noAttachments: '添付サービスがないため、画像を差し替えられません', saveFailed: (m) => '新しい画像を保存できません：' + m,
+    noWant: (w) => 'この内容に編集できる ' + w + ' ブロックがありません', noRoute: (p) => 'このルートはありません：' + p,
+    noRef: '参照 id がありません', kept: '他のメッセージからまだ参照されているため保持します',
+  },
+  pt: {
+    imageNoText: 'A imagem não tem texto para ler', notFound: 'Conteúdo não encontrado',
+    ambiguous: 'Várias sessões coincidiram; especifique session', unsupported: 'Tipo não suportado',
+    noBlock: 'Nenhum bloco editável neste conteúdo', unsupportedEdit: (k) => 'Tipo de edição não suportado: ' + k,
+    missingSeq: 'Falta seq; chame /read primeiro', running: 'Esta sessão está em execução; aguarde ficar livre para editar',
+    noInsert: 'Nenhum item inserido editável nesta mensagem', noImageIndex: (i) => 'Não há imagem ' + i + ' nesta mensagem',
+    onlyReplace: 'Aqui só é possível substituir a imagem; renomear não é suportado', noBytes: 'Nenhum byte recebido para a nova imagem',
+    noAttachments: 'Serviço de anexos indisponível; não é possível substituir a imagem', saveFailed: (m) => 'Não foi possível salvar a nova imagem: ' + m,
+    noWant: (w) => 'Nenhum bloco ' + w + ' editável neste conteúdo', noRoute: (p) => 'Não existe esta rota: ' + p,
+    noRef: 'Sem id de referência', kept: 'Ainda referenciada por outras mensagens; mantida',
+  },
+  ru: {
+    imageNoText: 'У изображения нет текста для чтения', notFound: 'Содержимое не найдено',
+    ambiguous: 'Несколько сессий совпали; укажите session', unsupported: 'Этот тип не поддерживается',
+    noBlock: 'В этом содержимом нет редактируемого блока', unsupportedEdit: (k) => 'Этот тип редактирования не поддерживается: ' + k,
+    missingSeq: 'Нет seq; сначала вызовите /read', running: 'Сессия выполняется; дождитесь простоя для редактирования',
+    noInsert: 'В этом сообщении нет редактируемого вставленного элемента', noImageIndex: (i) => 'В этом сообщении нет изображения ' + i,
+    onlyReplace: 'Здесь можно только заменить изображение; переименование не поддерживается', noBytes: 'Байты нового изображения не получены',
+    noAttachments: 'Служба вложений недоступна; заменить изображение нельзя', saveFailed: (m) => 'Не удалось сохранить новое изображение: ' + m,
+    noWant: (w) => 'В этом содержимом нет редактируемого блока ' + w, noRoute: (p) => 'Нет такого маршрута: ' + p,
+    noRef: 'Нет ссылочного id', kept: 'Всё ещё ссылается из других сообщений; сохранено',
+  },
+  de: {
+    imageNoText: 'Bild hat keinen Text zum Lesen', notFound: 'Inhalt nicht gefunden',
+    ambiguous: 'Mehrere Sitzungen stimmen überein; session angeben', unsupported: 'Dieser Typ wird nicht unterstützt',
+    noBlock: 'Kein bearbeitbarer Block in diesem Inhalt', unsupportedEdit: (k) => 'Dieser Bearbeitungstyp wird nicht unterstützt: ' + k,
+    missingSeq: 'seq fehlt; rufe zuerst /read auf', running: 'Diese Sitzung läuft; warte auf Leerlauf, bevor du bearbeitest',
+    noInsert: 'Kein bearbeitbarer eingefügter Eintrag in dieser Nachricht', noImageIndex: (i) => 'Kein Bild ' + i + ' in dieser Nachricht',
+    onlyReplace: 'Hier kann nur das Bild ersetzt werden; Umbenennen wird nicht unterstützt', noBytes: 'Keine Bytes für das neue Bild empfangen',
+    noAttachments: 'Anhangsdienst nicht verfügbar; Bild kann nicht ersetzt werden', saveFailed: (m) => 'Neues Bild konnte nicht gespeichert werden: ' + m,
+    noWant: (w) => 'Kein bearbeitbarer ' + w + '-Block in diesem Inhalt', noRoute: (p) => 'Keine solche Route: ' + p,
+    noRef: 'Keine Referenz-id', kept: 'Wird noch von anderen Nachrichten referenziert; behalten',
+  },
+};
 
-function sessionsRoot() { return join(HOME, 'sessions'); }
+function slang(body) {
+  const raw = String((body && body.lang) || '').toLowerCase();
+  if (raw.indexOf('zh') === 0) return 'zh';
+  const s = raw.split('-')[0];
+  return SERVER_I18N[s] ? s : 'en';
+}
+function smsg(body, key, a, b) {
+  const d = SERVER_I18N[slang(body)] || SERVER_I18N.en;
+  let v = d[key];
+  if (v === undefined) v = SERVER_I18N.en[key];
+  return typeof v === 'function' ? v(a, b) : v;
+}
+
+// 数据目录只在这一处解析，其余读取路径全部相对它拼接，不写死任何绝对路径。
+// Windows 的 Electron 主进程没有 HOME，所以逐级兜底到 os.homedir()。
+let homeCache;
+function dshHome() {
+  if (homeCache !== undefined) return homeCache;
+  if (process.env.DSH_HOME) homeCache = process.env.DSH_HOME;
+  else homeCache = join(process.env.HOME || homedir(), '.dsh');
+  return homeCache;
+}
+
+function sessionsRoot() { return join(dshHome(), 'sessions'); }
 
 function findFile(id) {
   const root = sessionsRoot();
@@ -22,8 +136,29 @@ function findFile(id) {
   return null;
 }
 
+// DSH 的会话日志是「多帧」zstd：第 1 帧只装题头，之后每批事件各起一帧。
+// Node 的 zstdDecompressSync 只解第一帧，直接解整份文件会只剩题头，必须逐帧解。
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+function decompressFrames(buf) {
+  const starts = [];
+  for (let i = buf.indexOf(ZSTD_MAGIC); i >= 0; i = buf.indexOf(ZSTD_MAGIC, i + ZSTD_MAGIC.length)) starts.push(i);
+  if (starts.length === 0) return zstdDecompressSync(buf);
+  if (starts.length === 1 && starts[0] === 0) return zstdDecompressSync(buf);
+  const parts = [];
+  let k = 0;
+  while (k < starts.length) {
+    let endIdx = k + 1;
+    let decoded = null;
+    while (endIdx <= starts.length) {
+      const end = endIdx < starts.length ? starts[endIdx] : buf.length;
+      try { decoded = zstdDecompressSync(buf.subarray(starts[k], end)); break; } catch { endIdx += 1; }
+    }
+    if (decoded) { parts.push(decoded); k = endIdx; } else { k += 1; }
+  }
+  return Buffer.concat(parts);
+}
 function readEvents(file) {
-  const text = zstdDecompressSync(readFileSync(file)).toString('utf8');
+  const text = decompressFrames(readFileSync(file)).toString('utf8');
   return text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
@@ -50,12 +185,10 @@ function writeBytes(file, bytes) {
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const textOf = (m) => (m && Array.isArray(m.content) ? m.content.filter((b) => b.type === 'text').map((b) => b.text).join('') : '');
-const basename = (p) => { const s = String(p || ''); const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')); return i < 0 ? s : s.slice(i + 1); };
 
 const KINDS = {
   user:      { type: 'user/message',      blocks: (e) => e.data.content,          text: (e) => textOf(e.data) },
   assistant: { type: 'assistant/message', blocks: (e) => e.data.message.content,  text: (e) => textOf(e.data.message) },
-  tool:      { type: 'tool/result',       blocks: (e) => e.data.message.content,  text: (e) => textOf(e.data.message) },
   image:     { type: 'user/message',      blocks: (e) => e.data.content,          text: (e) => textOf(e.data) },
 };
 
@@ -242,14 +375,6 @@ function matchInSession(sessionId, kind, w, hasTurn, turn, field) {
   const found = findFile(sessionId);
   if (!found) return null;
   const events = readEvents(found.file);
-  if (kind === 'deliverable') {
-    const inTurn = hasTurn ? events.filter((e) => e.type === 'deliverables/presented' && e.data.turn === turn) : [];
-    const scope = inTurn.length ? inTurn : events.filter((e) => e.type === 'deliverables/presented');
-    let rows = scope.filter((e) => !w || (e.data.files || []).some((f) => norm(f.description).includes(w) || norm(basename(f.path)).includes(w)));
-    // 卡片文字对不上但这一轮里只有一张卡片：就用那张
-    if (!rows.length && hasTurn && scope.length === 1) rows = scope;
-    return rows.length ? { session: sessionId, file: found.file, events, matches: rows } : null;
-  }
   const spec = KINDS[kind];
   if (!spec) return null;
   const typed = events.filter((e) => e.type === spec.type);
@@ -371,11 +496,12 @@ export function referencedAnywhere(id) {
   return false;
 }
 
-export function dropIfUnused(ctx, ref, label) {
+export function dropIfUnused(ctx, ref, label, lang) {
   const id = ref && ref.attachmentId;
-  if (!id) return { deleted: false, reason: '没有引用 id' };
-  if (referencedAnywhere(id)) return { deleted: false, reason: label + '仍被其他消息引用，保留' };
-  const path = attachmentObjectPath(ctx, ref) || join(HOME, 'attachments', 'v1', 'objects', String(id).slice(0, 2), String(id));
+  if (!id) return { deleted: false, reason: smsg({ lang }, 'noRef') };
+  if (referencedAnywhere(id)) return { deleted: false, reason: smsg({ lang }, 'kept') };
+  void label;
+  const path = attachmentObjectPath(ctx, ref) || join(dshHome(), 'attachments', 'v1', 'objects', String(id).slice(0, 2), String(id));
   try { unlinkSync(path); return { deleted: true, path }; }
   catch (e) { return { deleted: false, reason: (e && e.message ? e.message : String(e)) }; }
 }
@@ -410,7 +536,7 @@ export function apply(ctx) {
         if (url.pathname === PREFIX + '/read' && req.method === 'POST') {
           // 点“编辑”时先来取原文：定位到具体事件，把日志里的原文交还给界面
           const body = await readBody(req);
-          if (body.kind === 'image') return send(res, 400, { ok: false, error: '图片不支持取原文' });
+          if (body.kind === 'image') return send(res, 400, { ok: false, error: smsg(body, 'imageNoText') });
           let hit = null;
           let byIndex = false;
           // 第一优先：界面节点自带的锚点（用户消息 id / 助手 轮次+步号），完全精确。
@@ -441,8 +567,8 @@ export function apply(ctx) {
               ? locate(ctx, body.session, 'assistant', body.anchor, 'content', body.turn)
               : locate(ctx, body.session, body.kind, body.text, body.field, body.turn);
           }
-          if (!hit) return send(res, 404, { ok: false, error: '没有找到这条内容' });
-          if (hit.ambiguous) return send(res, 409, { ok: false, error: '多个会话都匹配，请指定 session' });
+          if (!hit) return send(res, 404, { ok: false, error: smsg(body, 'notFound') });
+          if (hit.ambiguous) return send(res, 409, { ok: false, error: smsg(body, 'ambiguous') });
           const ev = hit.event;
           // 按 id 直接命中 inbox 事件时，正文就在 inserted 里。
           if (body.kind === 'user' && ev.type === 'agent/inbox/spliced') {
@@ -470,19 +596,18 @@ export function apply(ctx) {
           }
           let text = '';
           let blockIndex = -1;
-          if (body.kind === 'deliverable') {
-            const files = (ev.data && ev.data.files) || [];
-            const fi = Number.isInteger(body.fileIndex) ? body.fileIndex : 0;
-            if (!files[fi]) return send(res, 409, { ok: false, error: '这张卡片里没有第 ' + fi + ' 个文件' });
-            text = String(files[fi][body.field === 'path' ? 'path' : 'description'] ?? '');
-            blockIndex = fi;
-          } else {
+          {
             const spec = KINDS[body.kind];
-            if (!spec) return send(res, 400, { ok: false, error: '不支持这个类型' });
+            if (!spec) return send(res, 400, { ok: false, error: smsg(body, 'unsupported') });
             const want = body.kind === 'assistant' && body.field === 'reasoning' ? 'reasoning' : 'text';
             const blocks = spec.blocks(ev);
-            const idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b.type === want);
-            if (idx < 0 || !blocks[idx]) return send(res, 409, { ok: false, error: '这条内容里没有可编辑的块' });
+            let idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b.type === want);
+            if (want === 'reasoning' && Number.isInteger(body.reasonIndex) && body.reasonIndex >= 0) {
+              const rs = [];
+              blocks.forEach((b, i) => { if (b.type === 'reasoning') rs.push(i); });
+              if (rs[body.reasonIndex] !== undefined) idx = rs[body.reasonIndex];
+            }
+            if (idx < 0 || !blocks[idx]) return send(res, 409, { ok: false, error: smsg(body, 'noBlock') });
             text = String(blocks[idx].text ?? '');
             blockIndex = idx;
           }
@@ -492,12 +617,12 @@ export function apply(ctx) {
           const body = await readBody(req);
           let kind = 'assistant';
           if (typeof body.kind === 'string' && body.kind) {
-            if (body.kind === 'deliverable' || KINDS[body.kind]) kind = body.kind;
-            else return send(res, 400, { ok: false, error: '不支持编辑这个类型：' + body.kind });
+            if (KINDS[body.kind]) kind = body.kind;
+            else return send(res, 400, { ok: false, error: smsg(body, 'unsupportedEdit', body.kind) });
           }
           // 文字类只认序号（界面点编辑前一定先调 /read）；图片没有原文可读，仍按文字找
           if (kind !== 'image' && (!Number.isInteger(body.seq) || !body.session)) {
-            return send(res, 400, { ok: false, error: '缺少 seq，请先调用 /read 取原文' });
+            return send(res, 400, { ok: false, error: smsg(body, 'missingSeq') });
           }
           let hit = null;
           {
@@ -514,19 +639,19 @@ export function apply(ctx) {
             const liveIds = liveSessions(ctx).map((s) => s.id).join(',');
             return send(res, 404, {
               ok: false,
-              error: '没有在活动会话里找到这条内容｜收到 session=' + String(body.session || '(无)')
+              error: smsg(body, 'notFound') + ' | session=' + String(body.session || '(none)')
                 + ' turn=' + String(body.turn) + ' field=' + String(body.field || '')
-                + ' 文字=' + JSON.stringify(head) + '｜活动会话=' + (liveIds || '(空)'),
+                + ' text=' + JSON.stringify(head) + ' | live=' + (liveIds || '(empty)'),
             });
           }
-          if (hit.ambiguous) return send(res, 409, { ok: false, error: '多个活动会话都匹配，请指定 session', sessions: hit.sessions });
-          if (isRunning(ctx, hit.session)) return send(res, 409, { ok: false, error: '这条会话正在运行，等它空闲再改' });
+          if (hit.ambiguous) return send(res, 409, { ok: false, error: smsg(body, 'ambiguous'), sessions: hit.sessions });
+          if (isRunning(ctx, hit.session)) return send(res, 409, { ok: false, error: smsg(body, 'running') });
 
           // 用户消息的正文存在 inbox 的 inserted 里：改那一份，并把同 id 的空 user/message 一起补上。
           if (hit.event.type === 'agent/inbox/spliced' && kind === 'user') {
             const ii = Number.isInteger(body.blockIndex) ? body.blockIndex : 0;
             const item = (hit.event.data.inserted || [])[ii];
-            if (!item) return send(res, 409, { ok: false, error: '这条消息里没有可编辑的插入项' });
+            if (!item) return send(res, 409, { ok: false, error: smsg(body, 'noInsert') });
             const before = textOf(item);
             const newText = String(body.newText ?? '');
             const reportInbox = { session: hit.session, seq: hit.seq, kind: 'user', via: 'inbox', blockIndex: ii, before: before.slice(0, 60) };
@@ -560,14 +685,15 @@ export function apply(ctx) {
           if (kind === 'image') {
             const blocks = (hit.event.data.content || []).filter((b) => b.type === 'image');
             const ii = Number.isInteger(body.imageIndex) ? body.imageIndex : 0;
-            if (!blocks[ii]) return send(res, 409, { ok: false, error: '这条消息里没有第 ' + ii + ' 张图片' });
+            if (!blocks[ii]) return send(res, 409, { ok: false, error: smsg(body, 'noImageIndex', ii) });
             const att = blocks[ii].attachment || {};
-            if (body.field === 'replace') {
+            if (body.field !== 'replace') return send(res, 400, { ok: false, error: smsg(body, 'onlyReplace') });
+            {
               const inp = body.image || {};
               const buf = Buffer.from(String(inp.base64 || ''), 'base64');
-              if (!buf.length) return send(res, 400, { ok: false, error: '没有收到新图片的字节' });
+              if (!buf.length) return send(res, 400, { ok: false, error: smsg(body, 'noBytes') });
               const atts = Reflect.get(ctx, 'attachments');
-              if (!atts || typeof atts.saveImage !== 'function') return send(res, 500, { ok: false, error: '没有附件服务，换不了图' });
+              if (!atts || typeof atts.saveImage !== 'function') return send(res, 500, { ok: false, error: smsg(body, 'noAttachments') });
               // 干跑不该落盘：先报告，再决定要不要存新图
               if (body.dry) return send(res, 200, {
                 ok: true, dry: true, session: hit.session, seq: hit.seq, kind, imageIndex: ii,
@@ -575,33 +701,18 @@ export function apply(ctx) {
               });
               let ref;
               try { ref = await atts.saveImage({ data: buf, mediaType: String(inp.mediaType || 'image/png'), name: String(inp.name || att.name || 'image') }); }
-              catch (e) { return send(res, 400, { ok: false, error: '新图片存不进去：' + (e && e.message ? e.message : e) }); }
+              catch (e) { return send(res, 400, { ok: false, error: smsg(body, 'saveFailed', (e && e.message ? e.message : e)) }); }
               freshRef = ref;
               purgeOld = att;
               report = { session: hit.session, seq: hit.seq, kind, imageIndex: ii, before: String(att.name || att.attachmentId).slice(0, 60), newRef: String(ref.attachmentId) };
               blocks[ii].attachment = { attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height, ...(ref.name === undefined ? {} : { name: ref.name }) };
-            } else {
-              const before = String(att.name ?? '');
-              report = { session: hit.session, seq: hit.seq, kind, imageIndex: ii, field: 'name', before: before.slice(0, 60) };
-              if (body.dry) return send(res, 200, { ok: true, dry: true, ...report });
-              att.name = String(body.newText ?? '');
             }
-          } else if (kind === 'deliverable') {
-            const files = hit.event.data.files || [];
-            const fi = Number.isInteger(body.fileIndex) ? body.fileIndex : 0;
-            if (!files[fi]) return send(res, 409, { ok: false, error: '这张卡片里没有第 ' + fi + ' 个文件' });
-            const field = body.field === 'path' ? 'path' : 'description';
-            const before = String(files[fi][field] ?? '');
-            report = { session: hit.session, seq: hit.seq, kind, fileIndex: fi, field, before: before.slice(0, 60) };
-            if (body.dry) return send(res, 200, { ok: true, dry: true, ...report });
-            target = { block: files[fi], field };
-            restorable = { text: before, kind, field, blockIndex: fi };
           } else {
             const spec = KINDS[kind];
             const want = kind === 'assistant' && body.field === 'reasoning' ? 'reasoning' : 'text';
             const blocks = spec.blocks(hit.event);
             const idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b.type === want);
-            if (idx < 0 || !blocks[idx] || blocks[idx].type !== want) return send(res, 409, { ok: false, error: '这条内容里没有可编辑的 ' + want + ' 块' });
+            if (idx < 0 || !blocks[idx] || blocks[idx].type !== want) return send(res, 409, { ok: false, error: smsg(body, 'noWant', want) });
             const before = String(blocks[idx].text ?? '');
             report = { session: hit.session, seq: hit.seq, kind, blockIndex: idx, field: want, before: before.slice(0, 60) };
             if (body.dry) return send(res, 200, { ok: true, dry: true, ...report, beforeFull: before.slice(0, 4000) });
@@ -615,12 +726,12 @@ export function apply(ctx) {
             done = await commitLog(ctx, hit.session, hit.file, hit.events);
           } catch (e) {
             // 写失败：新存的图成了孤儿，能删就删
-            if (freshRef) { try { dropIfUnused(ctx, freshRef, '新图'); } catch {} }
+            if (freshRef) { try { dropIfUnused(ctx, freshRef, '新图', body.lang); } catch {} }
             throw e;
           }
           let purged = null;
           if (purgeOld && String(purgeOld.attachmentId) !== String(report.newRef || '')) {
-            purged = dropIfUnused(ctx, purgeOld, '旧图');
+            purged = dropIfUnused(ctx, purgeOld, '旧图', body.lang);
           }
           if (restorable) {
             if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, restorable.blockIndex));
@@ -628,7 +739,7 @@ export function apply(ctx) {
           }
           return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, needRestart: true });
         }
-        return send(res, 404, { ok: false, error: '没有这条路由：' + url.pathname });
+        return send(res, 404, { ok: false, error: smsg(null, 'noRoute', url.pathname) });
       } catch (e) {
         return send(res, 500, { ok: false, error: String(e && e.message ? e.message : e) });
       }

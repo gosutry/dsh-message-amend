@@ -6,7 +6,14 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
-const HOME = process.env.DSH_HOME || join(homedir(), '.dsh');
+// 数据目录只在这一处解析，其余读取路径全部相对它拼接。
+let homeCache;
+function dshHome() {
+  if (homeCache !== undefined) return homeCache;
+  if (process.env.DSH_HOME) homeCache = process.env.DSH_HOME;
+  else homeCache = join(process.env.HOME || homedir(), '.dsh');
+  return homeCache;
+}
 
 function arg(name, dflt) {
   const i = process.argv.indexOf('--' + name);
@@ -15,7 +22,7 @@ function arg(name, dflt) {
 const flag = (name) => process.argv.includes('--' + name);
 
 function findSession(id) {
-  const root = join(HOME, 'sessions');
+  const root = join(dshHome(), 'sessions');
   if (!existsSync(root)) throw new Error('没有 sessions 目录：' + root);
   for (const ws of readdirSync(root)) {
     const dir = join(root, ws, id);
@@ -25,8 +32,29 @@ function findSession(id) {
   throw new Error('找不到会话：' + id);
 }
 
+// DSH 的会话日志是「多帧」zstd：第 1 帧只装题头，之后每批事件各起一帧。
+// Node 的 zstdDecompressSync 只解第一帧，直接解整份文件会只剩题头，必须逐帧解。
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+function decompressFrames(buf) {
+  const starts = [];
+  for (let i = buf.indexOf(ZSTD_MAGIC); i >= 0; i = buf.indexOf(ZSTD_MAGIC, i + ZSTD_MAGIC.length)) starts.push(i);
+  if (starts.length === 0) return zstdDecompressSync(buf);
+  if (starts.length === 1 && starts[0] === 0) return zstdDecompressSync(buf);
+  const parts = [];
+  let k = 0;
+  while (k < starts.length) {
+    let endIdx = k + 1;
+    let decoded = null;
+    while (endIdx <= starts.length) {
+      const end = endIdx < starts.length ? starts[endIdx] : buf.length;
+      try { decoded = zstdDecompressSync(buf.subarray(starts[k], end)); break; } catch { endIdx += 1; }
+    }
+    if (decoded) { parts.push(decoded); k = endIdx; } else { k += 1; }
+  }
+  return Buffer.concat(parts);
+}
 function readEvents(file) {
-  const text = zstdDecompressSync(readFileSync(file)).toString('utf8');
+  const text = decompressFrames(readFileSync(file)).toString('utf8');
   const lines = text.split('\n');
   const tail = lines.pop();
   const events = lines.filter(Boolean).map(l => JSON.parse(l));
@@ -47,7 +75,7 @@ const textOf = (m) => (m && Array.isArray(m.content) ? m.content.filter(b => b.t
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 function listSessions() {
-  const root = join(HOME, 'sessions');
+  const root = join(dshHome(), 'sessions');
   for (const ws of readdirSync(root)) {
     for (const id of readdirSync(join(root, ws))) {
       const f = join(root, ws, id, 'session.v4.jsonl.zstd');
