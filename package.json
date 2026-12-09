@@ -1,7 +1,6 @@
 {
   "name": "dsh-message-amend",
   "version": "0.1.0",
-  "private": true,
   "description": "会话界面给用户正文、助手正文/思考、工具输出、交付卡片、图片加「编辑」，受保护地改写 DSH 会话日志。",
   "type": "module",
   "main": "index.js",
@@ -9,6 +8,34 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "chat",
+    "edit",
+    "amend"
+  ],
+  "license": "MIT",
+  "author": "gosutry",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gosutry/dsh-message-amend.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gosutry/dsh-message-amend/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "dsh": {
     "bundle": {
