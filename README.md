@@ -68,10 +68,4 @@ DSH 会话编辑：改写用户正文、助手正文、助手思考、对话图�
 dsh plugin --profile <name> add dsh-message-amend
 ```
 
-本地开发、或还没发布到 npm 时，直接指向源码目录：
-
-```text
-dsh plugin --profile <name> add /path/to/dsh-message-amend
-```
-
-装完或改过插件源码后重新加载 DSH；编辑消息不需要。文件：`index.js`（宿主）、`client.js`（界面）、`cordis.patch.yml`（bundle）。
+装完重新加载 DSH；编辑消息不需要。
