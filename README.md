@@ -17,7 +17,7 @@ DSH 会话编辑：改写用户正文、助手正文、助手思考、对话图�
 
 ## 生效链路
 
-保存时 `/edit` 改事件 → `commitLog` 原子写并回读校验 → `syncLiveSession` 同步内存历史 → 客户端 `showNow` 就地换文本。因此无需重启；接口回执的 `needRestart` 是旧字段，忽略即可。
+保存时 `/edit` 改事件 → `commitLog` 原子写并回读校验 → `syncLiveSession` 同步内存历史 → 客户端 `showNow` 就地换文本。因此无需重启。
 
 ## 宿主接口
 

@@ -727,7 +727,7 @@ export function apply(ctx) {
             const done = await commitLog(ctx, hit.session, hit.file, hit.events);
             if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, ii));
             else if (!UNDO.has(undoKey(hit.session, hit.seq, ii))) UNDO.set(undoKey(hit.session, hit.seq, ii), { text: before, kind: 'user', field: 'text', via: 'inbox', messageSeq: syncSeq >= 0 ? syncSeq : undefined, blockIndex: ii, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
-            return send(res, 200, { ok: true, ...reportInbox, events: done.count, direct: !!done.direct, needRestart: true, diag: DIAG.last });
+            return send(res, 200, { ok: true, ...reportInbox, events: done.count, direct: !!done.direct, diag: DIAG.last });
           }
 
           let target = null;
@@ -789,7 +789,7 @@ export function apply(ctx) {
             if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, restorable.blockIndex));
             else if (!UNDO.has(undoKey(hit.session, hit.seq, restorable.blockIndex))) UNDO.set(undoKey(hit.session, hit.seq, restorable.blockIndex), { ...restorable, session: hit.session, seq: hit.seq, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
           }
-          return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, needRestart: true, diag: DIAG.last });
+          return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, diag: DIAG.last });
         }
         return send(res, 404, { ok: false, error: smsg(null, 'noRoute', url.pathname) });
       } catch (e) {
