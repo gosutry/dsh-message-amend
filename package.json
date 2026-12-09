@@ -20,8 +20,10 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
-    "chat",
-    "edit",
+    "deepseek",
+    "message-edit",
+    "edit-message",
+    "edit-history",
     "amend"
   ],
   "license": "MIT",
