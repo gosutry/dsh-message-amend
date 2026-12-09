@@ -19,11 +19,14 @@
   "keywords": [
     "dsh",
     "dsh-plugin",
-    "deepseek-harness",
-    "deepseek",
+    "session-log",
+    "session-edit",
+    "edit-session",
     "message-edit",
     "edit-message",
-    "edit-history"
+    "edit-history",
+    "image-edit",
+    "session-persistence"
   ],
   "license": "MIT",
   "author": "gosutry",
