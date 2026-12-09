@@ -4,9 +4,15 @@ window.__ModuleLoader__.load({
   id: 'dsh-message-amend',
   factory: function msgEditFactory() {
     const API = '/dsh-message-amend';
-    const MARK = 'data-msg-edit-btn';
+    // 与同类插件隔离：按钮、编辑框、动作行全部用自己的命名空间。
+    // 别人占着同名位置时本插件只「额外追加」自己的节点，不接管、不改写别人的节点。
+    const MARK = 'data-msg-amend-btn';
     const BTN_SEL = '[' + MARK + ']';
-    const BUSY = '[data-msg-edit-active]';
+    const BUSY = '[data-msg-amend-active]';
+    const BAR = 'data-msg-amend-bar';
+    const KIND = 'data-msg-amend-kind';
+    const IMG = 'data-msg-amend-img';
+    const BOX = 'data-msg-amend-box';
 
     // DSH 的 8 种语言：de / en / es / fr / ja / pt / ru / zh；zh 在 DOM 上写作 zh-CN
     const I18N = {
@@ -232,7 +238,9 @@ window.__ModuleLoader__.load({
       b.title = title || label;
       b.setAttribute(MARK, '');
       b.style.cssText = [
-        'flex:0 0 auto', 'font:inherit', 'font-size:12px', 'line-height:1',
+        'flex:0 0 auto', 'display:inline-flex', 'align-items:center', 'justify-content:center',
+        'box-sizing:border-box', 'min-height:28px', 'white-space:nowrap',
+        'font:inherit', 'font-size:12px', 'line-height:1',
         'padding:6px 10px', 'margin:0 6px', 'border-radius:9px', 'cursor:pointer',
         'color:#92400e', 'background:#fffbeb', 'border:1px solid #fde68a',
       ].join(';');
@@ -356,6 +364,33 @@ window.__ModuleLoader__.load({
       st.textContent = '@keyframes msg-edit-toast-out{from{opacity:1}to{opacity:0}}';
       (document.head || document.documentElement).appendChild(st);
     }
+    // 深色适配：DSH 深色模式在根节点挂 data-ds-dark-theme。
+    // 按钮与编辑框的内联色原是浅色主题的一套暖色，这里在深色下覆盖成主题色，
+    // 保证「框内全白、字看不见」不再出现；浅色模式一个字都不改。
+    function ensureThemeStyle() {
+      if (document.querySelector('style[data-msg-amend-theme]')) return;
+      const st = document.createElement('style');
+      st.setAttribute('data-msg-amend-theme', '');
+      st.textContent = [
+        '[data-ds-dark-theme] [data-msg-amend-btn]{',
+        'color:var(--dsw-alias-label-primary,#e8e8e8)!important;',
+        'background:var(--dsw-alias-bg-elevated,#2a2a2a)!important;',
+        'border-color:var(--dsw-alias-border-l2,#4a4a4a)!important;',
+        '}',
+        '[data-ds-dark-theme] [data-msg-amend-btn]:hover{',
+        'background:var(--dsw-alias-interactive-bg-hover,#343434)!important;',
+        '}',
+        '[data-ds-dark-theme] [data-msg-amend-box]{',
+        'background:var(--dsw-alias-bg-elevated,#242424)!important;',
+        'border-color:var(--dsw-alias-border-l2,#4a4a4a)!important;',
+        'color:var(--dsw-alias-label-primary,#e8e8e8)!important;',
+        '}',
+        '[data-ds-dark-theme] [data-msg-amend-box] textarea{',
+        'color:inherit!important;background:transparent!important;',
+        '}',
+      ].join('');
+      (document.head || document.documentElement).appendChild(st);
+    }
     function toast(msg, bad) {
       ensureToastStyle();
       let el = document.querySelector('[data-msg-edit-toast]');
@@ -396,7 +431,7 @@ window.__ModuleLoader__.load({
     function closeEditor() {
       const f = restoreFn; restoreFn = null;
       if (f) { try { f(); } catch (_) {} }
-      const box = document.querySelector('[data-msg-edit-box]');
+      const box = document.querySelector('[' + BOX + ']');
       if (box) { try { box.remove(); } catch (_) {} }
       for (const [b, d] of hiddenBtns) { try { b.style.display = d; } catch (_) {} }
       hiddenBtns = [];
@@ -431,8 +466,8 @@ window.__ModuleLoader__.load({
       const widthStyle = bubbleW > 0 ? ('width:' + bubbleW + 'px;max-width:' + bubbleW + 'px') : 'width:100%';
 
       const wrap = document.createElement('div');
-      wrap.setAttribute('data-msg-edit-box', '');
-      wrap.setAttribute('data-msg-edit-active', '');
+      wrap.setAttribute(BOX, '');
+      wrap.setAttribute('data-msg-amend-active', '');
       wrap.style.cssText = [
         'display:flex', 'flex-direction:column', 'gap:6px', widthStyle, 'box-sizing:border-box',
         'padding:6px', 'border-radius:10px', 'border:1px solid #fde68a',
@@ -617,37 +652,44 @@ window.__ModuleLoader__.load({
       });
     }
 
-    // 用户消息底部的一条横向动作行：换图键与「修改输入」同排，不各占一行
-    function userBar(host) {
+    // 本插件自己的动作行：始终是独立一块，追加在消息宿主末尾。
+    // 只认自己的 BAR 标记，绝不复用别的插件的动作行；flex-basis:100% + order:9999
+    // 让本插件排在最后单独成行，别家插件先占的行和按钮仍然照常显示。
+    function actionsBar(host, side) {
       if (!host) return null;
+      const align = side === 'flex-start' ? 'flex-start' : 'flex-end';
       for (const c of host.children || []) {
-        if (c.hasAttribute && c.hasAttribute('data-msg-edit-bar')) return c;
+        if (c.hasAttribute && c.hasAttribute(BAR)) {
+          try { c.style.justifyContent = align; } catch (_) {}
+          return c;
+        }
       }
       const bar = document.createElement('div');
-      bar.setAttribute('data-msg-edit-bar', '');
-      bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center;width:100%';
+      bar.setAttribute(BAR, '');
+      bar.style.cssText = [
+        'display:flex', 'flex-wrap:wrap', 'gap:6px', 'justify-content:' + align, 'align-items:center',
+        'width:100%', 'flex:0 0 100%', 'order:9999', 'margin-top:4px',
+      ].join(';');
       host.appendChild(bar);
       return bar;
     }
 
     function place(host, opts) {
       if (!host) return;
-      const existing = host.querySelector('[data-msg-edit-kind="' + opts.kind + '"]');
-      if (existing) { setEditButton(existing, opts.kind); return; }
+      const side = opts.kind === 'user' ? 'flex-end' : 'flex-start';
+      const existing = host.querySelector('[' + KIND + '="' + opts.kind + '"]');
+      if (existing) { setEditButton(existing, opts.kind); actionsBar(host, side); return; }
       const btn = mkButton(kindLabel(opts.kind), '');
-      btn.setAttribute('data-msg-edit-kind', opts.kind);
+      btn.setAttribute(KIND, opts.kind);
+      btn.style.margin = '0';
       setEditButton(btn, opts.kind);
       btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doEdit(host, opts); });
-      if (opts.kind === 'user') {
-        btn.style.margin = '0';
-        userBar(host).appendChild(btn);
-      } else {
-        host.appendChild(btn);
-      }
+      actionsBar(host, side).appendChild(btn);
     }
 
     function inject() {
       try {
+        ensureThemeStyle();
         if (document.querySelector(BUSY)) return; // 正在编辑时不再插按钮
         // 只扫会话内容区，不扫整个 body（侧栏、设置面板不参与）
         const scope = document.querySelector('[data-conversation-content]') || document;
@@ -662,10 +704,10 @@ window.__ModuleLoader__.load({
           // 思考部分由下面的“编辑思考”负责，别把改正文的“编辑”先塞进思考块。
           const part = step.closest('[data-chat-group-part]');
           if (part && part.getAttribute('data-chat-group-part') === 'reasoning') continue;
-          const existing = step.querySelector('[data-msg-edit-kind="assistant"]');
+          const existing = step.querySelector('[' + KIND + '="assistant"]');
           if (existing) { setEditButton(existing, 'assistant'); continue; }
-          const tail = step.querySelector('[data-turn-tail]');
-          place(tail || step, { kind: 'assistant', field: 'content', target: step });
+          // 不挤进 DSH 自己的 [data-turn-tail] 动作行：本插件在整步末尾单独追加一行。
+          place(step, { kind: 'assistant', field: 'content', target: step });
         }
         // 3. 思考块：只给最外层
         for (const think of scope.querySelectorAll('[data-chat-group-part="reasoning"]')) {
@@ -673,14 +715,14 @@ window.__ModuleLoader__.load({
           while (anc) { if (anc.getAttribute && anc.getAttribute('data-chat-group-part') === 'reasoning') { nested = true; break; } anc = anc.parentElement; }
           if (nested) continue;
           const host = think.firstElementChild || think;
-          const existing = host.querySelector('[data-msg-edit-kind="reasoning"]') || think.querySelector('[data-msg-edit-kind="reasoning"]');
+          const existing = host.querySelector('[' + KIND + '="reasoning"]') || think.querySelector('[' + KIND + '="reasoning"]');
           if (existing) { setEditButton(existing, 'reasoning'); continue; }
           const btn = mkButton(kindLabel('reasoning'), '');
-          btn.setAttribute('data-msg-edit-kind', 'reasoning');
+          btn.setAttribute(KIND, 'reasoning');
           setEditButton(btn, 'reasoning');
-          btn.style.marginLeft = 'auto';
+          btn.style.margin = '0';
           btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); doEdit(think, { kind: 'assistant', field: 'reasoning', target: think }); });
-          host.appendChild(btn);
+          actionsBar(think, 'flex-start').appendChild(btn);
         }
         // 4. 用户消息里的图片：换图键跟其它按键一样排在消息下方（不是叠在图片行里）
         for (const row of scope.querySelectorAll('[data-message-attachments]')) {
@@ -690,21 +732,21 @@ window.__ModuleLoader__.load({
           const bubble = box && box.querySelector('[data-message-bubble]');
           const host = (bubble && bubble.parentElement) || box || row;
           // 换图键与「修改输入」同放在一条横向动作行里，行本身在消息下方
-          const bar = userBar(host);
-          const anchor = bar.querySelector(BTN_SEL + ':not([data-msg-edit-img])');
+          const bar = actionsBar(host, 'flex-end');
+          const anchor = bar.querySelector(BTN_SEL + ':not([' + IMG + '])');
           // 图片变少时收掉多余的旧键
-          for (const old of bar.querySelectorAll('[data-msg-edit-img]')) {
-            if (Number(old.getAttribute('data-msg-edit-img')) >= imgs.length) old.remove();
+          for (const old of bar.querySelectorAll('[' + IMG + ']')) {
+            if (Number(old.getAttribute(IMG)) >= imgs.length) old.remove();
           }
           imgs.forEach((img, idx) => {
             const label = T('image', idx + 1);
             const title = label + T('colon') + T('imageTitle');
-            let swapBtn = bar.querySelector('[data-msg-edit-img="' + idx + '"]');
+            let swapBtn = bar.querySelector('[' + IMG + '="' + idx + '"]');
             if (swapBtn) { swapBtn.textContent = label; swapBtn.title = title; return; }
             swapBtn = mkButton(label, title);
             swapBtn.style.margin = '0';
-            swapBtn.setAttribute('data-msg-edit-img', String(idx));
-            swapBtn.setAttribute('data-msg-edit-kind', 'image');
+            swapBtn.setAttribute(IMG, String(idx));
+            swapBtn.setAttribute(KIND, 'image');
             swapBtn.addEventListener('click', (e) => {
               e.preventDefault(); e.stopPropagation();
               const pick = document.createElement('input');
@@ -760,8 +802,8 @@ window.__ModuleLoader__.load({
         const relevant = (n) => {
           try {
             if (!n || n.nodeType !== 1) return false;
-            if (n.hasAttribute && (n.hasAttribute('data-msg-edit-btn') || n.hasAttribute('data-msg-edit-img') || n.hasAttribute('data-msg-edit-box'))) return false;
-            if (n.closest && n.closest('[data-msg-edit-box]')) return false;
+            if (n.hasAttribute && (n.hasAttribute(MARK) || n.hasAttribute(IMG) || n.hasAttribute(BOX))) return false;
+            if (n.closest && n.closest('[' + BOX + ']')) return false;
             if (n.matches && n.matches('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments]')) return true;
             if (n.querySelector && n.querySelector('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments]')) return true;
             // 图片画廊是异步挂载的：图片本身不带上表选择器，但它的祖先在消息轮次里
@@ -779,8 +821,8 @@ window.__ModuleLoader__.load({
             for (const n of rec.removedNodes) {
               if (!n || n.nodeType !== 1) continue;
               try {
-                if (n.hasAttribute('data-msg-edit-btn') || n.hasAttribute('data-msg-edit-img') || n.hasAttribute('data-msg-edit-box')
-                  || (n.querySelector && n.querySelector('[data-msg-edit-btn],[data-msg-edit-img],[data-msg-edit-box]'))) { schedule(); return; }
+                if (n.hasAttribute(MARK) || n.hasAttribute(IMG) || n.hasAttribute(BOX) || n.hasAttribute(BAR)
+                  || (n.querySelector && n.querySelector('[' + MARK + '],[' + IMG + '],[' + BOX + '],[' + BAR + ']'))) { schedule(); return; }
               } catch (_) {}
             }
           }
