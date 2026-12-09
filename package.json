@@ -1,7 +1,7 @@
 {
   "name": "dsh-message-amend",
-  "version": "0.1.2",
-  "description": "会话界面给用户正文、助手正文/思考、对话图片加「编辑」，受保护地改写 DSH 会话日志。",
+  "version": "0.1.3",
+  "description": "会话界面给用户正文、助手正文/思考、对话图片加「编辑」，受保护地改写 DSH 会话日志。支持思考编辑草稿与预览。",
   "type": "module",
   "main": "index.js",
   "exports": {

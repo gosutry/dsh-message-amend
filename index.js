@@ -772,7 +772,11 @@ export function apply(ctx) {
             restorable = { text: before, kind, field: want, blockIndex: idx };
           }
 
-          if (target && target.block) target.block[target.field] = String(body.newText ?? '');
+          if (target && target.block) {
+            const isReason = restorable && restorable.field === 'reasoning';
+            const nextText = String(body.newText ?? '');
+            target.block[target.field] = isReason && nextText.trim() === '' ? '\u200b' : nextText;
+          }
           let done;
           try {
             done = await commitLog(ctx, hit.session, hit.file, hit.events);

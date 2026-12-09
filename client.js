@@ -222,6 +222,49 @@ window.__ModuleLoader__.load({
       return text.replace(/\s+/g, ' ').trim();
     }
 
+    // 双重保险：DRAFT 草稿只存在内存，不落盘。
+    const DRAFTS = new Map();
+    const ZWSP = '\u200b';
+
+    function showText(v) {
+      if (typeof v !== 'string') return v;
+      return v.replace(/\u200b/g, '');
+    }
+    function firstLine(s) {
+      const str = String(s == null ? '' : s);
+      const i = str.indexOf('\n');
+      return i < 0 ? str : str.slice(0, i);
+    }
+    function previewOf(s) {
+      return firstLine(showText(s)).replaceAll('**', '').trim();
+    }
+    function normText(s) {
+      return String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    }
+    function isReasoningField(kind, field) {
+      return kind === 'assistant' && field === 'reasoning';
+    }
+    function draftId(host, kind, field) {
+      const session = sessionOf(host) || '';
+      const turn = Number.isInteger(turnOf(host)) ? turnOf(host) : '';
+      if (kind === 'user') {
+        const a = anchorOf(host, 'user');
+        return [session, 'user', a && a.msgId ? a.msgId : turn].join('|');
+      }
+      const a = anchorOf(host, 'assistant');
+      const step = a ? a.step : '';
+      let ri = '';
+      if (isReasoningField(kind, field)) {
+        const i = reasoningIndexOf(host);
+        ri = Number.isInteger(i) ? i : '';
+      }
+      return [session, 'assistant', turn, step, ri].join('|');
+    }
+    function pickBody(host) {
+      if (!host || !host.querySelector) return null;
+      return host.querySelector('[data-markdown-variant], [data-chat-flow-kind="assistant-text"], [class*="markdown"]');
+    }
+
     async function post(path, payload) {
       const r = await fetch(API + path, {
         method: 'POST',
@@ -571,6 +614,28 @@ window.__ModuleLoader__.load({
       } catch (_) {}
     }
 
+    function applyText(el, text) {
+      if (!el) return;
+      const val = String(text == null ? '' : text);
+      if (el.textContent === val) return;
+      el.textContent = val;
+      el.style.whiteSpace = 'pre-wrap';
+    }
+
+    function paintBlock(host, opts, text) {
+      if (!host) return;
+      const isReason = isReasoningField(opts.kind, opts.field);
+      const body = pickBody(host) || (!isReason ? host : null);
+      if (body) applyText(body, isReason ? showText(text) : text);
+      if (isReason) {
+        const sum = host.querySelector('[class*="summaryText"]');
+        if (sum) {
+          const pv = previewOf(text);
+          if (normText(sum.textContent) !== normText(pv)) sum.textContent = pv;
+        }
+      }
+    }
+
     // 点编辑：先向宿主要“日志里的原文”（顺带把是第几条定死），框里显示的就是文件内容
     async function doEdit(host, opts) {
       const targetEl = opts.target || host;
@@ -582,7 +647,8 @@ window.__ModuleLoader__.load({
           if (closed && typeof closed.click === 'function') { closed.click(); await waitForContent(targetEl); }
         } catch (_) {}
       }
-      const boxTarget = pickTextEl(targetEl);
+      const boxTarget = pickBody(targetEl) || pickTextEl(targetEl);
+      const draftKey = draftId(targetEl, opts.kind, opts.field);
       const domText = textOf(boxTarget);
       const ask = { kind: opts.kind, field: opts.field, text: domText.slice(0, 200) };
       // 锚点优先：用户消息 id / 助手 轮次+步号；拿不到才退回轮内序号。
@@ -623,7 +689,12 @@ window.__ModuleLoader__.load({
         toast(T('cantOpen') + ((got && got.error) || T('unknown')), true);
         return;
       }
-      overEditor(boxTarget, got.text, T('hint'), async (next) => {
+      const draftValue = DRAFTS.get(draftKey);
+      const initValue = typeof draftValue === 'string' ? draftValue : (isReasoningField(opts.kind, opts.field) ? showText(got.text) : got.text);
+      overEditor(boxTarget, initValue, T('hint'), async (next) => {
+        const prev = DRAFTS.get(draftKey);
+        DRAFTS.set(draftKey, next);
+        paintBlock(targetEl, opts, next);
         const res = await post('/edit', {
           kind: opts.kind, field: opts.field,
           session: got.session, seq: got.seq, blockIndex: got.blockIndex,
@@ -631,10 +702,10 @@ window.__ModuleLoader__.load({
           newText: next,
         });
         if (res.ok) {
-          // 保存后只在页面上更新成草稿内容，不整页重载。
-          showNow(boxTarget, next);
           return;
         }
+        if (prev === undefined) { DRAFTS.delete(draftKey); } else { DRAFTS.set(draftKey, prev); }
+        paintBlock(targetEl, opts, prev === undefined ? '' : prev);
         toast(T('failed') + (res.error || T('unknown')), true);
       }, got.undo === undefined ? null : async () => {
         const res = await post('/edit', {
@@ -644,8 +715,9 @@ window.__ModuleLoader__.load({
           restore: true, newText: got.undo,
         });
         if (res.ok) {
+          DRAFTS.delete(draftKey);
           closeEditor();
-          showNow(boxTarget, got.undo);
+          paintBlock(targetEl, opts, got.undo);
           return;
         }
         toast(T('restoreFailed') + (res.error || T('unknown')), true);
@@ -697,6 +769,8 @@ window.__ModuleLoader__.load({
         for (const bubble of scope.querySelectorAll('[data-message-bubble]')) {
           const row = bubble.parentElement;
           if (!row) continue;
+          const dkeyU = draftId(bubble, 'user', 'text');
+          if (DRAFTS.has(dkeyU)) paintBlock(bubble, { kind: 'user', field: 'text' }, DRAFTS.get(dkeyU));
           place(row, { kind: 'user', field: 'text', target: bubble });
         }
         // 2. 助手正文
@@ -704,6 +778,8 @@ window.__ModuleLoader__.load({
           // 思考部分由下面的“编辑思考”负责，别把改正文的“编辑”先塞进思考块。
           const part = step.closest('[data-chat-group-part]');
           if (part && part.getAttribute('data-chat-group-part') === 'reasoning') continue;
+          const dkeyA = draftId(step, 'assistant', 'content');
+          if (DRAFTS.has(dkeyA)) paintBlock(step, { kind: 'assistant', field: 'content' }, DRAFTS.get(dkeyA));
           const existing = step.querySelector('[' + KIND + '="assistant"]');
           if (existing) { setEditButton(existing, 'assistant'); continue; }
           // 不挤进 DSH 自己的 [data-turn-tail] 动作行：本插件在整步末尾单独追加一行。
@@ -714,6 +790,8 @@ window.__ModuleLoader__.load({
           let anc = think.parentElement, nested = false;
           while (anc) { if (anc.getAttribute && anc.getAttribute('data-chat-group-part') === 'reasoning') { nested = true; break; } anc = anc.parentElement; }
           if (nested) continue;
+          const dkeyR = draftId(think, 'assistant', 'reasoning');
+          if (DRAFTS.has(dkeyR)) paintBlock(think, { kind: 'assistant', field: 'reasoning' }, DRAFTS.get(dkeyR));
           const host = think.firstElementChild || think;
           const existing = host.querySelector('[' + KIND + '="reasoning"]') || think.querySelector('[' + KIND + '="reasoning"]');
           if (existing) { setEditButton(existing, 'reasoning'); continue; }
@@ -814,10 +892,11 @@ window.__ModuleLoader__.load({
         };
         const mo = new MutationObserver((records) => {
           for (const rec of records) {
+            const ts = rec.target;
+            if (ts && ts.closest && ts.closest('[data-chat-group-part="reasoning"]')) { schedule(); return; }
             for (const n of rec.addedNodes) {
               if (relevant(n)) { schedule(); return; }
             }
-            // 我们自己插的按钮被 React 重渲染抹掉时，也要补回来（只认自己的节点）
             for (const n of rec.removedNodes) {
               if (!n || n.nodeType !== 1) continue;
               try {
@@ -827,7 +906,7 @@ window.__ModuleLoader__.load({
             }
           }
         });
-        mo.observe(document.body, { childList: true, subtree: true });
+        mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'data-expanded'] });
         // DSH 切语言时只改 documentElement.lang；跟着把已有按钮的文案刷新一遍
         try {
           const langMo = new MutationObserver(() => schedule());
