@@ -62,7 +62,13 @@ DSH 会话编辑：改写用户正文、助手正文、助手思考、对话图�
 
 ## 安装
 
-从 npm 安装：
+从 GitHub Release 直接安装：
+
+```text
+dsh plugin --profile <name> add https://github.com/gosutry/dsh-message-amend/releases/download/v0.1.0/dsh-message-amend-0.1.0.tgz
+```
+
+或从 npm 安装：
 
 ```text
 dsh plugin --profile <name> add dsh-message-amend
