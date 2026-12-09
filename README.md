@@ -73,5 +73,3 @@ dsh plugin --profile <name> add https://github.com/gosutry/dsh-message-amend/rel
 ```text
 dsh plugin --profile <name> add dsh-message-amend
 ```
-
-装完重新加载 DSH；编辑消息不需要。
