@@ -23,8 +23,7 @@
     "deepseek",
     "message-edit",
     "edit-message",
-    "edit-history",
-    "amend"
+    "edit-history"
   ],
   "license": "MIT",
   "author": "gosutry",
