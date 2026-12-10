@@ -1,7 +1,7 @@
 {
   "name": "dsh-message-amend",
-  "version": "0.1.3",
-  "description": "会话界面给用户正文、助手正文/思考、对话图片加「编辑」，受保护地改写 DSH 会话日志。支持思考编辑草稿与预览。",
+  "version": "0.1.4",
+  "description": "会话界面给用户正文、助手正文/思考、对话图片、压缩检查点加「编辑」，受保护地改写 DSH 会话日志。追踪 DSH 的压缩格式定义与会话日志版本，不一致时提示而不静默。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -26,7 +26,10 @@
     "edit-message",
     "edit-history",
     "image-edit",
-    "session-persistence"
+    "session-persistence",
+    "compaction",
+    "checkpoint-edit",
+    "format-tracking"
   ],
   "license": "MIT",
   "author": "gosutry",

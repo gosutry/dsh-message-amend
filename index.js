@@ -1,7 +1,7 @@
 // dsh-message-amend 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容。
 // 安全约定：不写备份；干跑只报告；写入必须拿 DSH 的写租约、写完用只读句柄回验、失败原样回滚。
 import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 
@@ -112,6 +112,284 @@ function smsg(body, key, a, b) {
   let v = d[key];
   if (v === undefined) v = SERVER_I18N.en[key];
   return typeof v === 'function' ? v(a, b) : v;
+}
+
+// —— 0.1.4 契约追踪：跟着 DSH 的源码判断，而不是写死字符串 ——
+// 会话日志格式版本：DSH 的 SESSION_FORMAT_VERSION（0.2.2-rc.1 为 4）。
+// 版本不符不改数据，只把提示随响应带回界面（不占任何界面元素）。
+const EXPECTED_LOG_VERSION = 4;
+
+// DSH 压缩检查点的文字格式快照：只在读不到 DSH 源码时兜底；
+// 读得到就一律以 DSH 常量当次的值判断（见 checkpointFormat()）。
+const FORMAT_BASELINE = Object.freeze({
+  openTag: '<compacted-summary>',
+  closeTag: '</compacted-summary>',
+  preamble: 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.',
+});
+
+SERVER_I18N.zh.noticeVersion = (v, want) => '会话日志版本是 ' + v + '，本插件按 ' + want + ' 校验，请先更新 dsh-message-amend';
+SERVER_I18N.zh.noticeFormatChanged = 'DSH 的压缩格式文案变了，插件已跟着 DSH 的新值工作';
+SERVER_I18N.zh.noticeFormatUnreadable = '读不到 DSH 的压缩格式定义，已回退到内置快照';
+SERVER_I18N.zh.checkpointNoText = '这条检查点没有可编辑的文字';
+SERVER_I18N.en.noticeVersion = (v, want) => 'Session log version is ' + v + ' but this plugin validates ' + want + '; update dsh-message-amend';
+SERVER_I18N.en.noticeFormatChanged = 'DSH changed the compaction text format; the plugin now follows the new values';
+SERVER_I18N.en.noticeFormatUnreadable = 'Cannot read the DSH compaction format definition; using the bundled snapshot';
+SERVER_I18N.en.checkpointNoText = 'This checkpoint has no editable text';
+
+/** DSH 压缩格式定义可能所在的文件（环境变量 > 宿主进程路径 > 常见安装位置）。 */
+function compactionFileCandidates() {
+  const out = [];
+  if (process.env.DSH_COMPACTION_FILE) out.push(process.env.DSH_COMPACTION_FILE);
+  const bin = process.argv[1];
+  if (typeof bin === 'string' && bin.length > 0) {
+    try {
+      let d = dirname(bin); // …/dsh/lib
+      d = dirname(d);       // …/dsh
+      d = dirname(d);       // …/@deepseek-ai
+      const nm = dirname(d); // …/node_modules
+      out.push(join(nm, '@deepseek-ai', 'dsh-compaction-basic', 'lib', 'index.js'));
+    } catch (_) {}
+  }
+  out.push('/opt/dsh/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js');
+  return [...new Set(out)];
+}
+
+const formatCache = { file: null, mtimeMs: -1, value: null };
+
+/**
+ * 从 DSH 的压缩后端源码里读出三个格式常量；读不到就用内置快照。
+ * @returns {{openTag:string,closeTag:string,preamble:string,source:string|null,changed:boolean,error:string|null}}
+ */
+function checkpointFormat() {
+  const file = compactionFileCandidates().find((p) => { try { return existsSync(p); } catch (_) { return false; } });
+  if (!file) return { ...FORMAT_BASELINE, source: null, changed: false, error: 'not-found' };
+  let st = null;
+  try { st = statSync(file); } catch (_) { st = null; }
+  if (formatCache.value && formatCache.file === file && st && formatCache.mtimeMs === st.mtimeMs) return formatCache.value;
+  let src = '';
+  try { src = readFileSync(file, 'utf8'); } catch (_) { return { ...FORMAT_BASELINE, source: file, changed: false, error: 'unreadable' }; }
+  const grab = (name) => {
+    const m = src.match(new RegExp('const ' + name + ' = "((?:[^"\\\\]|\\\\.)*)";'));
+    if (!m) return undefined;
+    try { return JSON.parse('"' + m[1] + '"'); } catch (_) { return undefined; }
+  };
+  const openTag = grab('SUMMARY_OPEN_TAG');
+  const closeTag = grab('SUMMARY_CLOSE_TAG');
+  const preamble = grab('CHECKPOINT_PREAMBLE');
+  const ok = typeof openTag === 'string' && openTag.length > 0
+    && typeof closeTag === 'string' && closeTag.length > 0
+    && typeof preamble === 'string' && preamble.length > 0;
+  const value = ok
+    ? {
+        openTag, closeTag, preamble, source: file, error: null,
+        changed: openTag !== FORMAT_BASELINE.openTag || closeTag !== FORMAT_BASELINE.closeTag || preamble !== FORMAT_BASELINE.preamble,
+      }
+    : { ...FORMAT_BASELINE, source: file, changed: false, error: 'unreadable' };
+  formatCache.file = file;
+  formatCache.mtimeMs = st ? st.mtimeMs : -1;
+  formatCache.value = value;
+  return value;
+}
+
+/** 把一串内容块拼成纯文本。 */
+function textOfBlocks(blocks) {
+  return (Array.isArray(blocks) ? blocks : []).filter((b) => b && b.type === 'text').map((b) => String(b.text ?? '')).join('\n');
+}
+
+/** 会话日志版本不符时的提示；等于期望版本时为空数组。 */
+function logVersionNotices(events, lang) {
+  const v = events && events[0] ? events[0].version : undefined;
+  if (!Number.isInteger(v) || v === EXPECTED_LOG_VERSION) return [];
+  return [{ code: 'session-version', text: smsg({ lang }, 'noticeVersion', v, EXPECTED_LOG_VERSION) }];
+}
+
+/** 契约提示：格式读不到 / 格式变了 / 版本不符。 */
+function noticesFor(events, lang) {
+  const out = [...logVersionNotices(events, lang)];
+  const f = checkpointFormat();
+  if (f.error) out.push({ code: 'checkpoint-format', text: smsg({ lang }, 'noticeFormatUnreadable') });
+  else if (f.changed) out.push({ code: 'checkpoint-format', text: smsg({ lang }, 'noticeFormatChanged') });
+  return out;
+}
+
+/** 压缩检查点：替换型 user/message，来源标记 compact-checkpoint。 */
+function isCheckpointEvent(e) {
+  if (!e || e.type !== 'user/message') return false;
+  const op = e.surfaceOp;
+  if (!op || typeof op !== 'object' || op.op !== 'replace') return false;
+  const src = (e.data && e.data.source) || {};
+  return src.kind === 'compact-checkpoint';
+}
+
+/** 一串内容块的原样拼接（不加分隔符，等于模型看到的连续文本）。 */
+function rawOfBlocks(blocks) {
+  return (Array.isArray(blocks) ? blocks : []).filter((b) => b && b.type === 'text').map((b) => String(b.text ?? '')).join('');
+}
+
+/** 按 DSH 追踪到的标签，把整段文本拆成「开标签前 / 中间 / 闭标签起」。 */
+function splitFramed(text, fmt) {
+  const s = String(text ?? '');
+  const oi = s.indexOf(fmt.openTag);
+  const ci = s.lastIndexOf(fmt.closeTag);
+  if (oi < 0 || ci < 0 || ci < oi) return { framed: false, raw: s, body: s };
+  return {
+    framed: true,
+    raw: s,
+    head: s.slice(0, oi + fmt.openTag.length),
+    body: s.slice(oi + fmt.openTag.length, ci),
+    tail: s.slice(ci),
+  };
+}
+
+/** 拆检查点：是否仍符合 DSH 的标准格式，以及可编辑的正文。 */
+function checkpointBody(e, fmt) {
+  const content = Array.isArray(e && e.data && e.data.content) ? e.data.content : [];
+  const first = content[0] && content[0].type === 'text' ? String(content[0].text ?? '') : '';
+  const last = content.length > 1 && content[content.length - 1] && content[content.length - 1].type === 'text'
+    ? String(content[content.length - 1].text ?? '') : '';
+  const standard = content.length >= 2
+    && first.trimEnd().endsWith(fmt.openTag)
+    && last.trim() === fmt.closeTag
+    && content.every((b) => b && b.type === 'text');
+  return { content, standard, body: standard ? textOfBlocks(content.slice(1, -1)) : textOfBlocks(content) };
+}
+
+/** 找检查点：seq 优先，其次按界面上看到的正文匹配；只有一个时直接用它。 */
+function findCheckpoint(events, body, fmt) {
+  const cps = events.filter((e) => isCheckpointEvent(e));
+  if (!cps.length) return null;
+  if (Number.isInteger(body.seq)) return cps.find((e) => e.seq === body.seq) || null;
+  // 界面第几张压缩卡片（清空正文后没有文字可匹配，只能靠顺序）
+  if (Number.isInteger(body.checkpointIndex) && body.checkpointIndex >= 0 && body.checkpointIndex < cps.length) return cps[body.checkpointIndex];
+  const want = norm(body.text || '');
+  if (want) {
+    const scored = cps.filter((e) => {
+      const got = norm(checkpointBody(e, fmt).body);
+      if (!got) return false;
+      return got.includes(want.slice(0, 40)) || want.includes(got.slice(0, 40));
+    });
+    if (scored.length === 1) return scored[0];
+    if (scored.length > 1) return { ambiguous: true };
+    return null;
+  }
+  return cps.length === 1 ? cps[0] : null;
+}
+
+/** 按 compactionId 找到同一笔压缩的 summary 事件。 */
+function summaryEventOf(events, ev) {
+  const cid = ev && ev.data && ev.data.source ? ev.data.source.compactionId : undefined;
+  if (cid === undefined) return null;
+  return events.find((e) => e.type === 'compaction/summary' && e.data && e.data.compactionId === cid) || null;
+}
+
+/** 改检查点正文：保留 DSH 的前言/开闭标签，只换中间；非标准格式则整体替换。 */
+function applyCheckpointEdit(ev, next, fmt) {
+  const parts = checkpointBody(ev, fmt);
+  if (parts.standard) {
+    const c = parts.content;
+    ev.data.content = [c[0], { type: 'text', text: next }, c[c.length - 1]];
+  } else {
+    ev.data.content = [{ type: 'text', text: next }];
+  }
+  return parts.standard;
+}
+
+/** 两处一起改，界面与模型不打架；返回是否找到了对侧。 */
+function syncCounterpart(events, ev, next) {
+  const other = summaryEventOf(events, ev);
+  if (!other) return false;
+  other.data.summary = [{ type: 'text', text: next }];
+  return true;
+}
+
+/** 处理 /read 的 checkpoint / summary。 */
+function readCompactionTarget(body) {
+  const hit = loadSession(body.session);
+  if (!hit) return null;
+  const fmt = checkpointFormat();
+  if (body.kind === 'checkpoint') {
+    const ev = findCheckpoint(hit.events, body, fmt);
+    if (!ev) return null;
+    if (ev.ambiguous) return { ambiguous: true, sessions: [body.session] };
+    const parts = checkpointBody(ev, fmt);
+    return {
+      session: body.session, file: hit.file, events: hit.events, seq: ev.seq,
+      standard: parts.standard,
+      text: rawOfBlocks(parts.content) === '\u200b' ? '' : rawOfBlocks(parts.content),
+      body: parts.body,
+    };
+  }
+  const ev = Number.isInteger(body.seq)
+    ? hit.events.find((e) => e.seq === body.seq && e.type === 'compaction/summary') || null
+    : hit.events.filter((e) => e.type === 'compaction/summary').pop() || null;
+  if (!ev) return null;
+  return { session: body.session, file: hit.file, events: hit.events, seq: ev.seq, standard: true, text: textOfBlocks(ev.data && ev.data.summary) };
+}
+
+/** 处理 /edit 的 checkpoint / summary；返回 {code, obj}。 */
+async function editCompaction(ctx, body) {
+  const found = loadSession(body.session);
+  if (!found) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
+  if (isRunning(ctx, body.session)) return { code: 409, obj: { ok: false, error: smsg(body, 'running') } };
+  const fmt = checkpointFormat();
+  let ev = null;
+  if (body.kind === 'checkpoint') {
+    ev = Number.isInteger(body.seq) ? found.events.find((e) => e.seq === body.seq && isCheckpointEvent(e)) || null : null;
+    if (!ev) {
+      const picked = findCheckpoint(found.events, body, fmt);
+      if (picked && picked.ambiguous) return { code: 409, obj: { ok: false, error: smsg(body, 'ambiguous') } };
+      ev = picked || null;
+    }
+  } else {
+    ev = Number.isInteger(body.seq)
+      ? found.events.find((e) => e.seq === body.seq && e.type === 'compaction/summary') || null
+      : found.events.filter((e) => e.type === 'compaction/summary').pop() || null;
+  }
+  if (!ev) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
+  const before = body.kind === 'checkpoint'
+    ? checkpointBody(ev, fmt).body
+    : textOfBlocks(ev.data && ev.data.summary);
+  const notices = noticesFor(found.events, body.lang);
+  if (body.dry) return { code: 200, obj: { ok: true, dry: true, seq: ev.seq, kind: body.kind, before: before.slice(0, 60), beforeFull: before.slice(0, 4000), notices } };
+  const next = String(body.newText ?? '');
+  // 允许清空；空正文写一个零宽占位，避免给模型发一条真正空的消息
+  const storeText = next === '' ? '\u200b' : next;
+  let standard = true;
+  let syncText = next;
+  let synced = false;
+  if (body.kind === 'checkpoint') {
+    // 编辑框里给的是原文；按追踪到的标签判断它还是不是标准格式
+    const split = splitFramed(storeText, fmt);
+    standard = split.framed;
+    if (split.framed) {
+      ev.data.content = [
+        { type: 'text', text: split.head },
+        { type: 'text', text: split.body },
+        { type: 'text', text: split.tail },
+      ];
+    } else {
+      ev.data.content = [{ type: 'text', text: storeText }];
+    }
+    syncText = split.framed ? split.body : storeText;
+    synced = syncCounterpart(found.events, ev, syncText);
+  } else {
+    ev.data.summary = [{ type: 'text', text: next }];
+    synced = syncCounterpart(found.events, ev, next);
+  }
+  let done;
+  try {
+    done = await commitLog(ctx, body.session, found.file, found.events);
+  } catch (e) {
+    return { code: 500, obj: { ok: false, error: String((e && e.message) || e), notices } };
+  }
+  return {
+    code: 200,
+    obj: {
+      ok: true, seq: ev.seq, kind: body.kind, standard, synced, events: done.count,
+      body: body.kind === 'checkpoint' ? (splitFramed(next, fmt).framed ? splitFramed(next, fmt).body : next) : next,
+      notices,
+    },
+  };
 }
 
 // 数据目录只在这一处解析，其余读取路径全部相对它拼接，不写死任何绝对路径。
@@ -246,7 +524,7 @@ function syncLiveSession(ctx, id, freshEvents) {
     diag[slot] = { changed, bump, derived: probe };
     total += changed;
   }
-  DIAG.last = { at: Date.now(), ...diag };
+  DIAG.last = { ...diag };
   return total;
 }
 
@@ -572,6 +850,8 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+export { checkpointFormat, checkpointBody, noticesFor, readCompactionTarget, editCompaction, findCheckpoint, EXPECTED_LOG_VERSION };
+
 export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
@@ -585,9 +865,26 @@ export function apply(ctx) {
         if (url.pathname === PREFIX + '/sessions' && req.method === 'GET') {
           return send(res, 200, { ok: true, sessions: liveSessions(ctx).map((s) => ({ id: s.id, running: isRunning(ctx, s.id) })) });
         }
+        if (url.pathname === PREFIX + '/notice' && req.method === 'POST') {
+          // 契约自检：会话日志版本 / DSH 压缩格式。界面上没有任何常驻元素，只在不对时冒一条提示。
+          const body = await readBody(req);
+          const found = typeof body.session === 'string' && body.session ? findFile(body.session) : null;
+          const events = found ? readEvents(found.file) : [];
+          return send(res, 200, { ok: true, notices: noticesFor(events, body.lang) });
+        }
         if (url.pathname === PREFIX + '/read' && req.method === 'POST') {
           // 点“编辑”时先来取原文：定位到具体事件，把日志里的原文交还给界面
           const body = await readBody(req);
+          // 压缩检查点 / 压缩摘要：走契约追踪的读取分支，读原文时顺带带回契约提示
+          if (body.kind === 'checkpoint' || body.kind === 'summary') {
+            const t = readCompactionTarget(body);
+            if (!t) return send(res, 404, { ok: false, error: smsg(body, 'notFound') });
+            if (t.ambiguous) return send(res, 409, { ok: false, error: smsg(body, 'ambiguous'), sessions: t.sessions });
+            return send(res, 200, {
+              ok: true, session: t.session, seq: t.seq, kind: body.kind, standard: t.standard,
+              text: t.text, notices: noticesFor(t.events, body.lang),
+            });
+          }
           if (body.kind === 'image') return send(res, 400, { ok: false, error: smsg(body, 'imageNoText') });
           let hit = null;
           let byIndex = false;
@@ -667,6 +964,11 @@ export function apply(ctx) {
         }
         if (url.pathname === PREFIX + '/edit' && req.method === 'POST') {
           const body = await readBody(req);
+          // 压缩检查点 / 压缩摘要：两处一起改，界面与模型不打架
+          if (body.kind === 'checkpoint' || body.kind === 'summary') {
+            const handled = await editCompaction(ctx, body);
+            return send(res, handled.code, handled.obj);
+          }
           let kind = 'assistant';
           if (typeof body.kind === 'string' && body.kind) {
             if (KINDS[body.kind]) kind = body.kind;

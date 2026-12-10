@@ -34,6 +34,9 @@ window.__ModuleLoader__.load({
         imageReplaced: (ref, why) => '已换图（新对象 ' + ref + '…' + why + '），页面已更新',
         whyDeleted: '，旧图已删除',
         whyKept: (reason) => '，旧图保留（' + reason + '）',
+        editCheckpoint: '编辑压缩',
+        checkpointTitle: '改这段压缩检查点（模型读的那份，界面那份同步改）',
+        savedCheckpoint: '压缩检查点已保存',
         unknown: '未知',
       },
       en: {
@@ -54,6 +57,9 @@ window.__ModuleLoader__.load({
         imageReplaced: (ref, why) => 'Image replaced (new object ' + ref + '…' + why + '). Page updated',
         whyDeleted: ', old image deleted',
         whyKept: (reason) => ', old image kept (' + reason + ')',
+        editCheckpoint: 'Edit checkpoint',
+        checkpointTitle: 'Edit this compaction checkpoint (model-facing copy; the UI copy is synced)',
+        savedCheckpoint: 'Checkpoint saved',
         unknown: 'unknown',
       },
       es: {
@@ -344,10 +350,11 @@ window.__ModuleLoader__.load({
 
     // 等折叠展开后正文出现：MutationObserver + 帧回调，不用定时器
     function waitForContent(scopeEl) {
+      // 纯事件：只认 DOM 变化，不按帧数兜底
+      const ready = () => !!(scopeEl.querySelector && scopeEl.querySelector('[data-markdown-variant]'));
+      if (ready()) return Promise.resolve(true);
       return new Promise((resolve) => {
-        const ready = () => !!(scopeEl.querySelector && scopeEl.querySelector('[data-markdown-variant]'));
-        if (ready()) return resolve(true);
-        let mo = null, frames = 0, done = false;
+        let mo = null, done = false;
         const finish = () => {
           if (done) return;
           done = true;
@@ -357,13 +364,7 @@ window.__ModuleLoader__.load({
         try {
           mo = new MutationObserver(() => { if (ready()) finish(); });
           mo.observe(scopeEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] });
-        } catch (_) {}
-        const nudge = () => {
-          if (ready() || ++frames > 60) return finish();
-          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(nudge);
-          else finish();
-        };
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(nudge);
+        } catch (_) { finish(); }
       });
     }
 
@@ -404,7 +405,9 @@ window.__ModuleLoader__.load({
       if (document.querySelector('style[data-msg-edit-toast-style]')) return;
       const st = document.createElement('style');
       st.setAttribute('data-msg-edit-toast-style', '');
-      st.textContent = '@keyframes msg-edit-toast-out{from{opacity:1}to{opacity:0}}';
+      st.textContent = '@keyframes msg-edit-toast-out{from{opacity:1}to{opacity:0}}'
+        + '[data-msg-edit-toast]{animation:msg-edit-toast-out 2.6s linear forwards}'
+        + '[data-msg-edit-toast][data-bad]{animation-duration:6s}';
       (document.head || document.documentElement).appendChild(st);
     }
     // 深色适配：DSH 深色模式在根节点挂 data-ds-dark-theme。
@@ -450,18 +453,15 @@ window.__ModuleLoader__.load({
         'font-size:13px', 'line-height:1.4', 'box-shadow:0 6px 20px rgba(0,0,0,.22)',
         'background:' + (bad ? '#7f1d1d' : '#1f2937'), 'color:#fff',
       ].join(';');
-      // 用动画完成事件收尾（Web Animations API），不用定时器
-      const ms = bad ? 6000 : 2600;
+      // 淡出完全交给 CSS 动画，移除只由 animationend 事件触发；JS 不记时长、不排回调
+      if (bad) el.setAttribute('data-bad', ''); else el.removeAttribute('data-bad');
       try {
-        if (typeof el.animate === 'function') {
-          try { el.getAnimations().forEach((a) => { try { a.cancel(); } catch (_) {} }); } catch (_) {}
-          const anim = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'linear', fill: 'forwards' });
-          if (anim && anim.finished) anim.finished.then(() => { try { el.remove(); } catch (_) {} }).catch(() => {});
-        } else {
-          void el.offsetWidth;
-          el.style.animation = 'msg-edit-toast-out ' + (ms / 1000) + 's linear forwards';
-        }
+        el.getAnimations().forEach((a) => { try { a.cancel(); } catch (_) {} });
       } catch (_) {}
+      void el.offsetWidth;
+      el.style.animation = 'none';
+      void el.offsetWidth;
+      el.style.animation = '';
     }
 
     // 找真正装着文字的节点
@@ -759,12 +759,113 @@ window.__ModuleLoader__.load({
       actionsBar(host, side).appendChild(btn);
     }
 
+    // 契约提示：会话日志版本 / DSH 压缩格式。只在不对时冒一条，不占界面。
+    const SEEN_NOTICES = new Set();
+    function showNotices(res) {
+      const list = res && Array.isArray(res.notices) ? res.notices : [];
+      for (const n of list) {
+        if (!n || typeof n.text !== 'string' || !n.text) continue;
+        const key = String(n.code || '') + '|' + n.text;
+        if (SEEN_NOTICES.has(key)) continue;
+        SEEN_NOTICES.add(key);
+        toast(n.text, true);
+      }
+    }
+    let noticeSession = null;
+    async function checkNotices(scope) {
+      const sid = sessionOf(scope);
+      if (!sid || sid === noticeSession) return;
+      noticeSession = sid;
+      try { showNotices(await post('/notice', { session: sid })); } catch (_) {}
+    }
+
+    // 保存后 React 会用旧数据重画卡片：记住「旧正文→新正文」，每次重渲染后再补一次
+    const SAVED_PAINT = new Map();
+    function checkpointIndexOf(row) {
+      return [...document.querySelectorAll('[class*="compactionRow"]')].indexOf(row);
+    }
+    // 卡片正文里还有一层 DSH 的 Markdown 渲染（容器 14px、内层 16px）；
+    // 直接写容器会把这层顶掉，字号和行内结构都会变，所以固定写最内层。
+    function cardTextEl(host) {
+      if (!host) return null;
+      const first = host.firstElementChild;
+      if (first && String(first.className || '').includes('markdown')) return first;
+      return host;
+    }
+    function repaintCheckpoint(row) {
+      const bodyEl = row.querySelector && row.querySelector('[class*="compactionBody"]');
+      if (!bodyEl) return;
+      const el = cardTextEl(bodyEl);
+      const cur = normText(el.textContent);
+      const want = SAVED_PAINT.get(cur);
+      if (typeof want !== 'string' || cur === normText(want)) return;
+      try { el.textContent = want; el.style.whiteSpace = 'pre-wrap'; } catch (_) {}
+    }
+
+    function setCheckpointButton(btn) {
+      btn.textContent = T('editCheckpoint');
+      btn.title = T('checkpointTitle');
+      return btn;
+    }
+
+    // 等卡片自己的正文出现。思考块那套选择器（[data-markdown-variant]）在压缩卡片上不成立，
+    // 用它等会白等满 60 帧，表现出来就是「收起时点编辑要等一秒」。
+    function waitCardBody(row) {
+      const ready = () => {
+        const b = row.querySelector && row.querySelector('[class*="compactionBody"]');
+        return !!b && String(b.textContent || '').trim().length > 0;
+      };
+      if (ready()) return Promise.resolve();
+      return new Promise((resolve) => {
+        let done = false, mo = null;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          try { if (mo) mo.disconnect(); } catch (_) {}
+          resolve();
+        };
+        try {
+          // 纯事件：只认 DOM 变化，不按帧数兜底
+          mo = new MutationObserver(() => { if (ready()) finish(); });
+          mo.observe(row, { childList: true, subtree: true, characterData: true, attributes: true });
+        } catch (_) { finish(); }
+      });
+    }
+
+    // 压缩卡片：先展开拿到正文，再按正文向宿主要「日志里的原文」
+    async function editCheckpointRow(row) {
+      const head = row.querySelector('[class*="compactionButton"]');
+      let bodyEl = row.querySelector('[class*="compactionBody"]');
+      // 取原文和展开并行：/read 按卡片顺序定位，不依赖展开后的文字
+      const readP = post('/read', { kind: 'checkpoint', session: sessionOf(row), text: textOf(bodyEl).slice(0, 120), checkpointIndex: checkpointIndexOf(row) });
+      if (!bodyEl && head && typeof head.click === 'function') {
+        try { head.click(); await waitCardBody(row); } catch (_) {}
+        bodyEl = row.querySelector('[class*="compactionBody"]');
+      }
+      const beforeBody = textOf(bodyEl);
+      const got = await readP;
+      if (!got || got.ok !== true) { toast(T('cantOpen') + ((got && got.error) || T('unknown')), true); return; }
+      showNotices(got);
+      overEditor(bodyEl || head || row, got.text, T('hint'), async (next) => {
+        const res = await post('/edit', { kind: 'checkpoint', session: got.session, seq: got.seq, newText: next });
+        if (!res || res.ok !== true) { toast(T('failed') + ((res && res.error) || T('unknown')), true); return; }
+        showNotices(res);
+        const shown = typeof res.body === 'string' ? res.body : next;
+        if (beforeBody) SAVED_PAINT.set(normText(beforeBody), shown);
+        const body = row.querySelector('[class*="compactionBody"]');
+        const el = cardTextEl(body);
+        if (el) { try { el.textContent = shown; el.style.whiteSpace = 'pre-wrap'; } catch (_) {} }
+        toast(T('savedCheckpoint'));
+      }, null);
+    }
+
     function inject() {
       try {
         ensureThemeStyle();
         if (document.querySelector(BUSY)) return; // 正在编辑时不再插按钮
         // 只扫会话内容区，不扫整个 body（侧栏、设置面板不参与）
         const scope = document.querySelector('[data-conversation-content]') || document;
+        void checkNotices(scope);
         // 1. 用户气泡
         for (const bubble of scope.querySelectorAll('[data-message-bubble]')) {
           const row = bubble.parentElement;
@@ -858,6 +959,17 @@ window.__ModuleLoader__.load({
             else bar.appendChild(swapBtn);
           });
         }
+        // 5. 压缩卡片：改的是模型读的检查点，同时同步界面那份
+        for (const row of scope.querySelectorAll('[class*="compactionRow"]')) {
+          repaintCheckpoint(row);
+          const existing = row.querySelector('[' + KIND + '="checkpoint"]');
+          if (existing) { setCheckpointButton(existing); continue; }
+          const btn = mkButton(T('editCheckpoint'), T('checkpointTitle'));
+          btn.setAttribute(KIND, 'checkpoint');
+          btn.style.margin = '0';
+          btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editCheckpointRow(row); });
+          try { row.appendChild(btn); } catch (_) { continue; }
+        }
       } catch (err) {
         try { console.warn('[dsh-message-amend] inject failed', err); } catch (_) {}
       }
@@ -894,6 +1006,14 @@ window.__ModuleLoader__.load({
           for (const rec of records) {
             const ts = rec.target;
             if (ts && ts.closest && ts.closest('[data-chat-group-part="reasoning"]')) { schedule(); return; }
+            // 卡片正文是 React 管的重渲染：文本节点变化不会命中下面的 relevant()，这里单独兜住。
+            // 必须在这里同步重画：MutationObserver 回调是微任务，早于浏览器绘制，
+            // 排到 rAF 就会先画出 React 的旧文本（展开时闪一下原文）。
+            if (ts && ts.closest && ts.closest('[class*="compactionRow"]')) {
+              repaintCheckpoint(ts.closest('[class*="compactionRow"]'));
+              schedule();
+              return;
+            }
             for (const n of rec.addedNodes) {
               if (relevant(n)) { schedule(); return; }
             }
