@@ -135,6 +135,24 @@ SERVER_I18N.en.noticeVersion = (v, want) => 'Session log version is ' + v + ' bu
 SERVER_I18N.en.noticeFormatChanged = 'DSH changed the compaction text format; the plugin now follows the new values';
 SERVER_I18N.en.noticeFormatUnreadable = 'Cannot read the DSH compaction format definition; using the bundled snapshot';
 SERVER_I18N.en.checkpointNoText = 'This checkpoint has no editable text';
+SERVER_I18N.es.noticeVersion = (v, want) => 'La versión del registro de sesión es ' + v + ' pero este plugin valida ' + want + '; actualiza dsh-message-amend';
+SERVER_I18N.es.noticeFormatChanged = 'DSH cambió el formato de texto de la compactación; el plugin sigue los nuevos valores';
+SERVER_I18N.es.noticeFormatUnreadable = 'No se puede leer el formato de compactación de DSH; se usa la copia integrada';
+SERVER_I18N.fr.noticeVersion = (v, want) => 'La version du journal de session est ' + v + ' mais ce plugin valide ' + want + ' ; mettez à jour dsh-message-amend';
+SERVER_I18N.fr.noticeFormatChanged = 'DSH a changé le format texte du compactage ; le plugin suit les nouvelles valeurs';
+SERVER_I18N.fr.noticeFormatUnreadable = 'Impossible de lire le format de compactage de DSH ; copie intégrée utilisée';
+SERVER_I18N.ja.noticeVersion = (v, want) => 'セッションログのバージョンは ' + v + ' ですが、このプラグインは ' + want + ' で検証しています。dsh-message-amend を更新してください';
+SERVER_I18N.ja.noticeFormatChanged = 'DSH の圧縮テキスト形式が変わりました。プラグインは新しい値に従っています';
+SERVER_I18N.ja.noticeFormatUnreadable = 'DSH の圧縮形式の定義を読めません。内蔵スナップショットに戻しました';
+SERVER_I18N.pt.noticeVersion = (v, want) => 'A versão do log da sessão é ' + v + ' mas este plugin valida ' + want + '; atualize o dsh-message-amend';
+SERVER_I18N.pt.noticeFormatChanged = 'O DSH mudou o formato de texto da compactação; o plugin segue os novos valores';
+SERVER_I18N.pt.noticeFormatUnreadable = 'Não foi possível ler o formato de compactação do DSH; usando a cópia embutida';
+SERVER_I18N.ru.noticeVersion = (v, want) => 'Версия журнала сессии ' + v + ', а плагин проверяет ' + want + '; обновите dsh-message-amend';
+SERVER_I18N.ru.noticeFormatChanged = 'DSH изменил текстовый формат сжатия; плагин использует новые значения';
+SERVER_I18N.ru.noticeFormatUnreadable = 'Не удалось прочитать формат сжатия DSH; используется встроенная копия';
+SERVER_I18N.de.noticeVersion = (v, want) => 'Die Sitzungslog-Version ist ' + v + ', das Plugin prüft aber ' + want + '; dsh-message-amend aktualisieren';
+SERVER_I18N.de.noticeFormatChanged = 'DSH hat das Textformat der Komprimierung geändert; das Plugin folgt den neuen Werten';
+SERVER_I18N.de.noticeFormatUnreadable = 'Das Komprimierungsformat von DSH ist nicht lesbar; eingebaute Kopie wird verwendet';
 
 /** DSH 压缩格式定义可能所在的文件（环境变量 > 宿主进程路径 > 常见安装位置）。 */
 function compactionFileCandidates() {
@@ -347,7 +365,7 @@ async function editCompaction(ctx, body) {
   }
   if (!ev) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
   const before = body.kind === 'checkpoint'
-    ? checkpointBody(ev, fmt).body
+    ? rawOfBlocks(ev.data && ev.data.content)
     : textOfBlocks(ev.data && ev.data.summary);
   const notices = noticesFor(found.events, body.lang);
   if (body.dry) return { code: 200, obj: { ok: true, dry: true, seq: ev.seq, kind: body.kind, before: before.slice(0, 60), beforeFull: before.slice(0, 4000), notices } };
@@ -382,6 +400,10 @@ async function editCompaction(ctx, body) {
   } catch (e) {
     return { code: 500, obj: { ok: false, error: String((e && e.message) || e), notices } };
   }
+  // 与其它编辑一致：记「保存前内容」给「还原」撤销上一次保存；会话继续往前走后由 undoFor 作废
+  const ukey = undoKey(body.session, ev.seq, 0);
+  if (body.restore) UNDO.delete(ukey);
+  else if (!UNDO.has(ukey)) UNDO.set(ukey, { text: before, kind: 'checkpoint', field: 'raw', blockIndex: 0, anchorSeq: found.events.length ? found.events[found.events.length - 1].seq : undefined });
   return {
     code: 200,
     obj: {
@@ -880,9 +902,11 @@ export function apply(ctx) {
             const t = readCompactionTarget(body);
             if (!t) return send(res, 404, { ok: false, error: smsg(body, 'notFound') });
             if (t.ambiguous) return send(res, 409, { ok: false, error: smsg(body, 'ambiguous'), sessions: t.sessions });
+            const lastSeq = t.events && t.events.length ? t.events[t.events.length - 1].seq : undefined;
             return send(res, 200, {
               ok: true, session: t.session, seq: t.seq, kind: body.kind, standard: t.standard,
               text: t.text, notices: noticesFor(t.events, body.lang),
+              ...undoFor(t.session, t.seq, 0, lastSeq),
             });
           }
           if (body.kind === 'image') return send(res, 400, { ok: false, error: smsg(body, 'imageNoText') });

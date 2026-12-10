@@ -184,6 +184,26 @@ window.__ModuleLoader__.load({
       },
     };
 
+    // 其余语言的补充键（缺键时 T() 会回退到 en）
+    I18N.es.editCheckpoint = 'Editar compresión';
+    I18N.es.checkpointTitle = 'Editar este punto de control de compresión (copia del modelo; la de la interfaz se sincroniza)';
+    I18N.es.savedCheckpoint = 'Punto de control guardado';
+    I18N.fr.editCheckpoint = 'Modifier la compaction';
+    I18N.fr.checkpointTitle = 'Modifier ce point de contrôle de compactage (copie du modèle ; celle de l’interface est synchronisée)';
+    I18N.fr.savedCheckpoint = 'Point de contrôle enregistré';
+    I18N.ja.editCheckpoint = '圧縮を編集';
+    I18N.ja.checkpointTitle = 'この圧縮チェックポイントを編集（モデルが読む側。画面側も同時に更新）';
+    I18N.ja.savedCheckpoint = '圧縮チェックポイントを保存しました';
+    I18N.pt.editCheckpoint = 'Editar compactação';
+    I18N.pt.checkpointTitle = 'Editar este ponto de verificação da compactação (cópia do modelo; a da interface é sincronizada)';
+    I18N.pt.savedCheckpoint = 'Ponto de verificação salvo';
+    I18N.ru.editCheckpoint = 'Изменить сжатие';
+    I18N.ru.checkpointTitle = 'Изменить эту контрольную точку сжатия (копия для модели; копия интерфейса синхронизируется)';
+    I18N.ru.savedCheckpoint = 'Контрольная точка сохранена';
+    I18N.de.editCheckpoint = 'Komprimierung bearbeiten';
+    I18N.de.checkpointTitle = 'Diesen Komprimierungs-Checkpoint bearbeiten (Modellkopie; die Anzeigekopie wird mitgeführt)';
+    I18N.de.savedCheckpoint = 'Checkpoint gespeichert';
+
     function currentLang() {
       let raw = '';
       try { raw = (document.documentElement && document.documentElement.lang) || ''; } catch (_) {}
@@ -846,17 +866,41 @@ window.__ModuleLoader__.load({
       const got = await readP;
       if (!got || got.ok !== true) { toast(T('cantOpen') + ((got && got.error) || T('unknown')), true); return; }
       showNotices(got);
-      overEditor(bodyEl || head || row, got.text, T('hint'), async (next) => {
+      // 和其它编辑一样：内存草稿 + 「还原」写回打开时的原文
+      const draftKey = [got.session || '', 'checkpoint', checkpointIndexOf(row)].join('|');
+      const original = typeof got.text === 'string' ? got.text : '';
+      const init = DRAFTS.has(draftKey) ? DRAFTS.get(draftKey) : original;
+      const paintCard = (text) => {
+        const body = row.querySelector('[class*="compactionBody"]');
+        const el = cardTextEl(body);
+        if (el) { try { el.textContent = text; el.style.whiteSpace = 'pre-wrap'; } catch (_) {} }
+      };
+      overEditor(bodyEl || head || row, init, T('hint'), async (next) => {
+        const prev = DRAFTS.get(draftKey);
+        DRAFTS.set(draftKey, next);
         const res = await post('/edit', { kind: 'checkpoint', session: got.session, seq: got.seq, newText: next });
-        if (!res || res.ok !== true) { toast(T('failed') + ((res && res.error) || T('unknown')), true); return; }
+        if (!res || res.ok !== true) {
+          if (prev === undefined) DRAFTS.delete(draftKey); else DRAFTS.set(draftKey, prev);
+          paintCard(prev === undefined ? '' : prev);
+          toast(T('failed') + ((res && res.error) || T('unknown')), true);
+          return;
+        }
         showNotices(res);
         const shown = typeof res.body === 'string' ? res.body : next;
         if (beforeBody) SAVED_PAINT.set(normText(beforeBody), shown);
-        const body = row.querySelector('[class*="compactionBody"]');
-        const el = cardTextEl(body);
-        if (el) { try { el.textContent = shown; el.style.whiteSpace = 'pre-wrap'; } catch (_) {} }
+        paintCard(shown);
         toast(T('savedCheckpoint'));
-      }, null);
+      }, got.undo === undefined ? null : async () => {
+        // 「还原」= 撤销上一次保存（服务端记的保存前内容），会话继续往前走后该记录作废
+        const res = await post('/edit', { kind: 'checkpoint', session: got.session, seq: got.seq, restore: true, newText: got.undo });
+        if (!res || res.ok !== true) { toast(T('restoreFailed') + ((res && res.error) || T('unknown')), true); return; }
+        DRAFTS.delete(draftKey);
+        closeEditor();
+        const shown = typeof res.body === 'string' ? res.body : got.undo;
+        if (beforeBody) SAVED_PAINT.set(normText(beforeBody), shown);
+        paintCard(shown);
+        toast(T('restored'));
+      });
     }
 
     function inject() {
@@ -968,7 +1012,9 @@ window.__ModuleLoader__.load({
           btn.setAttribute(KIND, 'checkpoint');
           btn.style.margin = '0';
           btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editCheckpointRow(row); });
-          try { row.appendChild(btn); } catch (_) { continue; }
+          // 和思考按钮同一套动作行：独立一行、可换行、自带 order，不会被挤掉
+          const bar = actionsBar(row, 'flex-start');
+          if (bar) bar.appendChild(btn);
         }
       } catch (err) {
         try { console.warn('[dsh-message-amend] inject failed', err); } catch (_) {}
