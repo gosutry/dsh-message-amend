@@ -1006,15 +1006,23 @@ window.__ModuleLoader__.load({
         // 5. 压缩卡片：改的是模型读的检查点，同时同步界面那份
         for (const row of scope.querySelectorAll('[class*="compactionRow"]')) {
           repaintCheckpoint(row);
-          const existing = row.querySelector('[' + KIND + '="checkpoint"]');
+          // 其它键都挂在消息节点的动作行里；压缩卡片是个独立组件，把动作行挂在卡片外面，
+          // 才和「编辑回复」「编辑思考」一样出现在卡片下方，而不是被塞进卡片内部。
+          const host = row.parentElement || row;
+          let bar = host.querySelector('[data-msg-amend-card="checkpoint"]');
+          if (!bar) {
+            bar = document.createElement('div');
+            bar.setAttribute('data-msg-amend-card', 'checkpoint');
+            bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;align-items:center;width:100%;margin-top:4px';
+            try { host.appendChild(bar); } catch (_) { continue; }
+          }
+          const existing = bar.querySelector('[' + KIND + '="checkpoint"]');
           if (existing) { setCheckpointButton(existing); continue; }
           const btn = mkButton(T('editCheckpoint'), T('checkpointTitle'));
           btn.setAttribute(KIND, 'checkpoint');
           btn.style.margin = '0';
           btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editCheckpointRow(row); });
-          // 和思考按钮同一套动作行：独立一行、可换行、自带 order，不会被挤掉
-          const bar = actionsBar(row, 'flex-start');
-          if (bar) bar.appendChild(btn);
+          bar.appendChild(btn);
         }
       } catch (err) {
         try { console.warn('[dsh-message-amend] inject failed', err); } catch (_) {}
