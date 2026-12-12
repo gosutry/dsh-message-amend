@@ -842,7 +842,7 @@ export function referencedAnywhere(id) {
     for (const sid of ids) {
       const f = join(root, ws, sid, 'session.v4.jsonl.zstd');
       if (!existsSync(f)) continue;
-      try { if (zstdDecompressSync(readFileSync(f)).toString('utf8').includes(needle)) return true; } catch {}
+      try { if (decompressFrames(readFileSync(f)).toString('utf8').includes(needle)) return true; } catch {}
     }
   }
   return false;
