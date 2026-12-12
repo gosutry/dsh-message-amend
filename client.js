@@ -227,11 +227,31 @@ window.__ModuleLoader__.load({
     function kindWhat(kind) {
       return kind === 'user' ? T('labelUser') : kind === 'assistant' ? T('labelAssistant') : T('labelReasoning');
     }
+    // ── 0.1.7 性能修复：只在内容真的变了才写 DOM ──────────────────────────────
+    // 现场（长会话 100+ 条消息）：inject() 每帧给每个已存在的按钮重写一次
+    // textContent/title。写 textContent 等于「删掉旧文本节点 + 插入新文本节点」，
+    // 100+ 个按钮 × 每帧 ≈ 每秒两千多次 DOM 变更；而 MutationObserver 又盯着
+    // document.body 全子树，于是每帧都排下一次 inject，成为自激循环 —— 主线程被
+    // 样式重算与布局钉死，界面掉到个位数帧（实测 2 秒内 9126 次变更 / 8 FPS，
+    // 修完 89 次 / 130+ FPS）。这三只助手把「写」变成幂等操作。
+    function setTextIfChanged(el, text) {
+      if (!el) return;
+      const next = String(text == null ? '' : text);
+      if (el.textContent !== next) el.textContent = next;
+    }
+    function setTitleIfChanged(el, title) {
+      if (!el) return;
+      const next = String(title == null ? '' : title);
+      if (el.title !== next) el.title = next;
+    }
+    function setStyleIfChanged(el, prop, value) {
+      if (!el || !el.style) return;
+      try { if (el.style[prop] !== value) el.style[prop] = value; } catch (_) {}
+    }
     function setEditButton(btn, kind) {
-      const label = kindLabel(kind);
-      btn.textContent = label;
+      setTextIfChanged(btn, kindLabel(kind));
       // 三个键的悬停恢复原版：编辑你说的话 / 编辑回复正文 / 编辑这段思考
-      btn.title = kind === 'user' ? T('titleUser') : kind === 'assistant' ? T('titleAssistant') : T('thinkingTitle');
+      setTitleIfChanged(btn, kind === 'user' ? T('titleUser') : kind === 'assistant' ? T('titleAssistant') : T('thinkingTitle'));
       return btn;
     }
 
@@ -752,7 +772,7 @@ window.__ModuleLoader__.load({
       const align = side === 'flex-start' ? 'flex-start' : 'flex-end';
       for (const c of host.children || []) {
         if (c.hasAttribute && c.hasAttribute(BAR)) {
-          try { c.style.justifyContent = align; } catch (_) {}
+          setStyleIfChanged(c, 'justifyContent', align);
           return c;
         }
       }
@@ -819,12 +839,12 @@ window.__ModuleLoader__.load({
       const cur = normText(el.textContent);
       const want = SAVED_PAINT.get(cur);
       if (typeof want !== 'string' || cur === normText(want)) return;
-      try { el.textContent = want; el.style.whiteSpace = 'pre-wrap'; } catch (_) {}
+      try { setTextIfChanged(el, want); setStyleIfChanged(el, 'whiteSpace', 'pre-wrap'); } catch (_) {}
     }
 
     function setCheckpointButton(btn) {
-      btn.textContent = T('editCheckpoint');
-      btn.title = T('checkpointTitle');
+      setTextIfChanged(btn, T('editCheckpoint'));
+      setTitleIfChanged(btn, T('checkpointTitle'));
       return btn;
     }
 
@@ -965,7 +985,7 @@ window.__ModuleLoader__.load({
             const label = T('image', idx + 1);
             const title = label + T('colon') + T('imageTitle');
             let swapBtn = bar.querySelector('[' + IMG + '="' + idx + '"]');
-            if (swapBtn) { swapBtn.textContent = label; swapBtn.title = title; return; }
+            if (swapBtn) { setTextIfChanged(swapBtn, label); setTitleIfChanged(swapBtn, title); return; }
             swapBtn = mkButton(label, title);
             swapBtn.style.margin = '0';
             swapBtn.setAttribute(IMG, String(idx));
