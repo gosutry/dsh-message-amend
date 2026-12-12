@@ -1007,7 +1007,8 @@ export function apply(ctx) {
             const found = findFile(body.session);
             if (found) {
               const events = readEvents(found.file);
-              const ev = events.find((e) => e.seq === body.seq);
+              // 图片请求没有 seq：不能拿 undefined 去匹配，否则会命中没有 seq 的 session 题头
+              const ev = Number.isInteger(body.seq) ? events.find((e) => e.seq === body.seq) : null;
               if (ev) hit = { session: body.session, file: found.file, events, seq: body.seq, event: ev };
             }
           }
