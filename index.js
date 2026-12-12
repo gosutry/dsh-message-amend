@@ -842,7 +842,7 @@ export function referencedAnywhere(id) {
     for (const sid of ids) {
       const f = join(root, ws, sid, 'session.v4.jsonl.zstd');
       if (!existsSync(f)) continue;
-      try { if (zstdDecompressSync(readFileSync(f)).toString('utf8').includes(needle)) return true; } catch {}
+      try { if (decompressFrames(readFileSync(f)).toString('utf8').includes(needle)) return true; } catch {}
     }
   }
   return false;
@@ -1007,7 +1007,8 @@ export function apply(ctx) {
             const found = findFile(body.session);
             if (found) {
               const events = readEvents(found.file);
-              const ev = events.find((e) => e.seq === body.seq);
+              // 图片请求没有 seq：不能拿 undefined 去匹配，否则会命中没有 seq 的 session 题头
+              const ev = Number.isInteger(body.seq) ? events.find((e) => e.seq === body.seq) : null;
               if (ev) hit = { session: body.session, file: found.file, events, seq: body.seq, event: ev };
             }
           }
