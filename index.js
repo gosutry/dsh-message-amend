@@ -534,7 +534,17 @@ function syncLiveSession(ctx, id, freshEvents) {
       const ne = bySeq.get(old.seq);
       if (!ne) continue;
       if (JSON.stringify(old) === JSON.stringify(ne)) continue;
-      target.log[i] = deepFreezeAll(JSON.parse(JSON.stringify(ne)));
+      const nextEvent = deepFreezeAll(JSON.parse(JSON.stringify(ne)));
+      target.log[i] = nextEvent;
+      // DSH 的界面和会话 API 读 Session.data 的 events 快照，模型读 Session.log。
+      // 只换 log 会让界面继续拿旧快照；同步 data.events 并清掉快照缓存，两边才一致。
+      const data = Reflect.get(target, 'data');
+      const dataEvents = data && Reflect.get(data, 'events');
+      if (Array.isArray(dataEvents)) {
+        const at = dataEvents.findIndex((e) => e && e.seq === old.seq);
+        if (at >= 0) dataEvents[at] = nextEvent;
+        try { Reflect.set(data, 'eventsSnapshot', undefined); } catch {}
+      }
       changedSeqs.push(old.seq);
       changed++;
     }
@@ -676,6 +686,34 @@ export function inboxTextFor(events, message) {
     }
   }
   return null;
+}
+
+// 用户图片在日志里有两份：agent/inbox/spliced.inserted（原始输入）和 user/message（会话副本）。
+// 只改 user/message 会让磁盘、模型上下文和界面读到不同的图片；替换时按消息 id/rpcId 两份一起换。
+function mirrorInboxImage(events, message, oldId, nextAttachment, imageIndex) {
+  if (!message || !oldId || !Array.isArray(events)) return 0;
+  const wantId = String(oldId);
+  const msgId = message.id;
+  const rpcId = message.source && message.source.rpcId;
+  let changed = 0;
+  for (const ev of events) {
+    if (!ev || ev.type !== 'agent/inbox/spliced' || !ev.data || !Array.isArray(ev.data.inserted)) continue;
+    for (const item of ev.data.inserted) {
+      if (!item) continue;
+      const sameMessage = (msgId && item.id === msgId) || (rpcId && item.source && item.source.rpcId === rpcId);
+      if (!sameMessage) continue;
+      const content = Array.isArray(item.content) ? item.content : [];
+      const imgs = content.filter((b) => b && b.type === 'image');
+      const attId = (b) => String(((b && b.attachment) || {}).attachmentId || '');
+      let at = imgs[imageIndex] && attId(imgs[imageIndex]) === wantId ? imageIndex : imgs.findIndex((b) => attId(b) === wantId);
+      // 旧会话可能已经出现 inbox 与 user/message 版本不一致；按同一图片位置兜底修正。
+      if (at < 0 && imgs[imageIndex]) at = imageIndex;
+      if (at < 0) continue;
+      imgs[at].attachment = { ...nextAttachment };
+      changed++;
+    }
+  }
+  return changed;
 }
 
 function loadSession(sessionId) {
@@ -1007,7 +1045,8 @@ export function apply(ctx) {
             const found = findFile(body.session);
             if (found) {
               const events = readEvents(found.file);
-              const ev = events.find((e) => e.seq === body.seq);
+              // 图片请求没有 seq：不能拿 undefined 去匹配，否则会命中没有 seq 的 session 题头
+              const ev = Number.isInteger(body.seq) ? events.find((e) => e.seq === body.seq) : null;
               if (ev) hit = { session: body.session, file: found.file, events, seq: body.seq, event: ev };
             }
           }
@@ -1083,7 +1122,9 @@ export function apply(ctx) {
               freshRef = ref;
               purgeOld = att;
               report = { session: hit.session, seq: hit.seq, kind, imageIndex: ii, before: String(att.name || att.attachmentId).slice(0, 60), newRef: String(ref.attachmentId) };
-              blocks[ii].attachment = { attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height, ...(ref.name === undefined ? {} : { name: ref.name }) };
+              const nextAttachment = { attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height, ...(ref.name === undefined ? {} : { name: ref.name }) };
+              blocks[ii].attachment = nextAttachment;
+              report.inboxCopies = mirrorInboxImage(hit.events, hit.event.data, att.attachmentId, nextAttachment, ii);
             }
           } else {
             const spec = KINDS[kind];

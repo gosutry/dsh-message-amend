@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
     const BAR = 'data-msg-amend-bar';
     const KIND = 'data-msg-amend-kind';
     const IMG = 'data-msg-amend-img';
+    const IMG_REPLACED = 'data-msg-amend-image';
     const BOX = 'data-msg-amend-box';
 
     // DSH 的 8 种语言：de / en / es / fr / ja / pt / ru / zh；zh 在 DOM 上写作 zh-CN
@@ -923,6 +924,74 @@ window.__ModuleLoader__.load({
       });
     }
 
+    // 换图与其它编辑键共用同一思路：新内容先记在本页内存，React 重画后由 inject() 再补回 DOM。
+    // 键 = 会话 + 用户消息锚点 + 第几张图；只在本页有效，刷新后由宿主日志恢复。
+    const REPLACED_IMAGES = new Map();
+    function imageKey(row, idx) {
+      const sid = sessionOf(row) || '';
+      const a = anchorOf(row, 'user');
+      const msg = a && a.msgId ? a.msgId : (Number.isInteger(turnOf(row)) ? turnOf(row) : '');
+      return [sid, 'image', msg, idx].join('|');
+    }
+    function repaintImages(row) {
+      const imgs = [...row.querySelectorAll('img')];
+      for (let i = 0; i < imgs.length; i++) {
+        const src = REPLACED_IMAGES.get(imageKey(row, i));
+        if (!src) continue;
+        const im = imgs[i];
+        try {
+          if (im.src !== src) im.src = src;
+          if (im.getAttribute(IMG_REPLACED) !== imageKey(row, i)) im.setAttribute(IMG_REPLACED, imageKey(row, i));
+        } catch (_) {}
+      }
+    }
+    let imageViewer = null;
+    function closeImageViewer() {
+      if (!imageViewer) return;
+      try { document.removeEventListener('keydown', imageViewer._msgAmendKey, true); } catch (_) {}
+      try { imageViewer.remove(); } catch (_) {}
+      imageViewer = null;
+    }
+    function openImageViewer(src) {
+      closeImageViewer();
+      const overlay = document.createElement('div');
+      overlay.setAttribute('data-msg-amend-viewer', '');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;background:rgba(0,0,0,.88);cursor:zoom-out';
+      const im = document.createElement('img');
+      im.src = src;
+      im.alt = '';
+      im.style.cssText = 'max-width:100%;max-height:100%;object-fit:contain;box-shadow:0 10px 40px rgba(0,0,0,.5)';
+      overlay.appendChild(im);
+      overlay.addEventListener('click', closeImageViewer);
+      const onKey = (ev) => {
+        if (ev.key !== 'Escape') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+        closeImageViewer();
+      };
+      overlay._msgAmendKey = onKey;
+      document.addEventListener('keydown', onKey, true);
+      document.body.appendChild(overlay);
+      imageViewer = overlay;
+    }
+    // DSH 的缩略图按钮用 React 里旧的 src 开灯箱；换过图后要在捕获阶段接管这次点击，否则仍打开旧图。
+    document.addEventListener('click', (e) => {
+      try {
+        const t = e.target;
+        const btn = t && t.closest ? t.closest('button[data-variant]') : null;
+        if (!btn) return;
+        const im = btn.querySelector('img[' + IMG_REPLACED + ']');
+        if (!im) return;
+        const src = REPLACED_IMAGES.get(im.getAttribute(IMG_REPLACED));
+        if (!src) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        openImageViewer(src);
+      } catch (_) {}
+    }, true);
+
     function inject() {
       try {
         ensureThemeStyle();
@@ -969,6 +1038,7 @@ window.__ModuleLoader__.load({
         }
         // 4. 用户消息里的图片：换图键跟其它按键一样排在消息下方（不是叠在图片行里）
         for (const row of scope.querySelectorAll('[data-message-attachments]')) {
+          repaintImages(row);
           const imgs = [...row.querySelectorAll('img')];
           if (imgs.length === 0) continue;
           const box = row.parentElement;
@@ -1008,10 +1078,9 @@ window.__ModuleLoader__.load({
                   const res = await post('/edit', { kind: 'image', field: 'replace', session: sid, turn: tv, text: textOf(bubble).slice(0, 200), imageIndex: idx, image: { mediaType: file.type || 'image/png', name: file.name, base64: dataUrl.slice(comma + 1) } });
                   const why = res.purged && (res.purged.deleted ? T('whyDeleted') : (res.purged.reason ? T('whyKept', res.purged.reason) : ''));
                   if (res.ok) {
-                    // 重新从 DOM 里取这张图，React 重渲染后闭包里的 img 可能已失效
-                    const now = [...row.querySelectorAll('img')];
-                    const target = now[idx] || img;
-                    try { target.style.visibility = ''; target.src = dataUrl; } catch (_) {}
+                    // 对齐文本编辑键：把新图记在本页的内存表里，React 重画或切会话回来由 inject() 再补到 DOM。
+                    REPLACED_IMAGES.set(imageKey(row, idx), dataUrl);
+                    repaintImages(row);
                   }
                   toast(res.ok ? T('imageReplaced', String(res.newRef || '').slice(0, 18), why) : T('failed') + (res.error || T('unknown')), !res.ok);
                 };
