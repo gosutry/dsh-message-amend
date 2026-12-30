@@ -1,9 +1,9 @@
 // dsh-message-amend 宿主半：可视化编辑会话里「界面可见 / 会发给模型」的内容。
 // 安全约定：不写备份；干跑只报告；写入必须拿 DSH 的写租约、写完用只读句柄回验、失败原样回滚。
-import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, renameSync, unlinkSync, statSync, openSync, closeSync, writeSync, fsyncSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
+import { zstdCompressSync, zstdDecompressSync, constants as zlibConstants } from 'node:zlib';
 
 const PREFIX = '/dsh-message-amend';
 export const name = 'dsh-message-amend';
@@ -124,7 +124,9 @@ const EXPECTED_LOG_VERSION = 4;
 const FORMAT_BASELINE = Object.freeze({
   openTag: '<compacted-summary>',
   closeTag: '</compacted-summary>',
-  preamble: 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.',
+  recentOpenTag: '<recent-messages>',
+  recentCloseTag: '</recent-messages>',
+  preamble: 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Do not acknowledge this checkpoint: respond to the messages that follow it, or, when none follow, continue the task from the next steps in <compacted-summary>.',
 });
 
 SERVER_I18N.zh.noticeVersion = (v, want) => '会话日志版本是 ' + v + '，本插件按 ' + want + ' 校验，请先更新 dsh-message-amend';
@@ -154,6 +156,32 @@ SERVER_I18N.de.noticeVersion = (v, want) => 'Die Sitzungslog-Version ist ' + v +
 SERVER_I18N.de.noticeFormatChanged = 'DSH hat das Textformat der Komprimierung geändert; das Plugin folgt den neuen Werten';
 SERVER_I18N.de.noticeFormatUnreadable = 'Das Komprimierungsformat von DSH ist nicht lesbar; eingebaute Kopie wird verwendet';
 
+// 0.2.0：写入串行化 / 活会话同步 / 压缩正文编辑相关提示
+SERVER_I18N.zh.busy = '这条会话正被另一个窗口、进程或写句柄占用，稍后再试';
+SERVER_I18N.en.busy = 'This session is busy in another window, process, or write handle; try again later';
+SERVER_I18N.es.busy = 'Esta sesión está ocupada en otra ventana, proceso o identificador de escritura; inténtalo más tarde';
+SERVER_I18N.fr.busy = 'Cette session est occupée dans une autre fenêtre, un autre processus ou un descripteur d’écriture ; réessayez plus tard';
+SERVER_I18N.ja.busy = 'このセッションは別のウィンドウ・プロセス・書き込みハンドルが使用中です。しばらくしてから再試行してください';
+SERVER_I18N.pt.busy = 'Esta sessão está ocupada em outra janela, processo ou identificador de escrita; tente novamente mais tarde';
+SERVER_I18N.ru.busy = 'Сессия занята другим окном, процессом или дескриптором записи; попробуйте позже';
+SERVER_I18N.de.busy = 'Diese Sitzung ist in einem anderen Fenster, Prozess oder Schreibhandle belegt; bitte später erneut versuchen';
+SERVER_I18N.zh.tornLog = '会话日志末尾有未写完的压缩帧；请先在 DSH 里重新打开这条会话，再回来编辑';
+SERVER_I18N.en.tornLog = 'The session log ends with an incomplete compressed frame; reopen this session in DSH before editing';
+SERVER_I18N.es.tornLog = 'El registro de la sesión termina con un fotograma comprimido incompleto; vuelve a abrir la sesión en DSH antes de editar';
+SERVER_I18N.fr.tornLog = 'Le journal de session se termine par une trame compressée incomplète ; rouvrez la session dans DSH avant de modifier';
+SERVER_I18N.ja.tornLog = 'セッションログの末尾に未完成の圧縮フレームがあります。DSH でこのセッションを開き直してから編集してください';
+SERVER_I18N.pt.tornLog = 'O log da sessão termina com um quadro compactado incompleto; reabra a sessão no DSH antes de editar';
+SERVER_I18N.ru.tornLog = 'Журнал сессии заканчивается незавершённым сжатым кадром; сначала откройте сессию в DSH заново, затем редактируйте';
+SERVER_I18N.de.tornLog = 'Das Sitzungsprotokoll endet mit einem unvollständigen komprimierten Frame; öffne die Sitzung zuerst in DSH erneut, bevor du bearbeitest';
+SERVER_I18N.zh.changed = '内容已被其他操作改过，请重新打开编辑';
+SERVER_I18N.en.changed = 'This content changed in the meantime; open the editor again';
+SERVER_I18N.es.changed = 'El contenido cambió mientras tanto; vuelve a abrir la edición';
+SERVER_I18N.fr.changed = 'Le contenu a changé entre-temps ; rouvrez la modification';
+SERVER_I18N.ja.changed = '内容が別の操作で変更されました。もう一度編集を開いてください';
+SERVER_I18N.pt.changed = 'O conteúdo mudou nesse meio-tempo; abra a edição novamente';
+SERVER_I18N.ru.changed = 'Содержимое успело измениться; откройте редактирование заново';
+SERVER_I18N.de.changed = 'Der Inhalt wurde inzwischen geändert; öffne die Bearbeitung erneut';
+
 /** DSH 压缩格式定义可能所在的文件（环境变量 > 宿主进程路径 > 常见安装位置）。 */
 function compactionFileCandidates() {
   const out = [];
@@ -175,8 +203,103 @@ function compactionFileCandidates() {
 const formatCache = { file: null, mtimeMs: -1, value: null };
 
 /**
- * 从 DSH 的压缩后端源码里读出三个格式常量；读不到就用内置快照。
- * @returns {{openTag:string,closeTag:string,preamble:string,source:string|null,changed:boolean,error:string|null}}
+ * 解析 JS 字符串字面量：支持单/双引号、反引号模板、转义与简单插值。
+ * @returns {{value:string,end:number}|null}
+ */
+function readJsLiteral(src, start, env) {
+  const BS = String.fromCharCode(92);
+  const BT = String.fromCharCode(96);
+  let i = start;
+  while (i < src.length && /\s/.test(src[i])) i++;
+  const quote = src[i];
+  if (quote !== '"' && quote !== "'" && quote !== BT) return null;
+  let j = i + 1;
+  let out = '';
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === BS) {
+      const nx = src[j + 1];
+      if (nx === undefined) return null;
+      if (nx === 'u') {
+        if (src[j + 2] === '{') {
+          const close = src.indexOf('}', j + 3);
+          if (close < 0) return null;
+          const hex = src.slice(j + 3, close);
+          if (!/^[0-9a-fA-F]+$/.test(hex)) return null;
+          const cp = parseInt(hex, 16);
+          if (!Number.isFinite(cp) || cp > 1114111) return null;
+          out += String.fromCodePoint(cp);
+          j = close + 1;
+          continue;
+        }
+        const hex = src.slice(j + 2, j + 6);
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+        out += String.fromCharCode(parseInt(hex, 16));
+        j += 6;
+        continue;
+      }
+      if (nx === 'x') {
+        const hex = src.slice(j + 2, j + 4);
+        if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
+        out += String.fromCharCode(parseInt(hex, 16));
+        j += 4;
+        continue;
+      }
+      if (nx === '\n') { j += 2; continue; }
+      if (nx === '\r') { j += (src[j + 2] === '\n') ? 3 : 2; continue; }
+      const esc = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', '0': '\0', [BS]: BS, '"': '"', "'": "'", '$': '$' };
+      if (Object.prototype.hasOwnProperty.call(esc, nx)) { out += esc[nx]; j += 2; continue; }
+      if (nx === BT) { out += BT; j += 2; continue; }
+      out += nx; j += 2; continue;
+    }
+    if (quote === BT && ch === '$' && src[j + 1] === '{') {
+      const close = src.indexOf('}', j + 2);
+      if (close < 0) return null;
+      const expr = src.slice(j + 2, close).trim();
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(expr) || !env || typeof env[expr] !== 'string') return null;
+      out += env[expr];
+      j = close + 1;
+      continue;
+    }
+    if (ch === quote) return { value: out, end: j + 1 };
+    out += ch;
+    j++;
+  }
+  return null;
+}
+
+/** 在压缩后端源码中读取常量；兼容 export、反引号模板与 NAME 插值。 */
+function readCompactionConstants(src) {
+  const BS = String.fromCharCode(92);
+  const names = ['SUMMARY_OPEN_TAG', 'SUMMARY_CLOSE_TAG', 'RECENT_OPEN_TAG', 'RECENT_CLOSE_TAG', 'CHECKPOINT_PREAMBLE'];
+  const env = {};
+  for (let pass = 0; pass < 3; pass++) {
+    let progress = false;
+    for (const name of names) {
+      if (env[name] !== undefined) continue;
+      const re = new RegExp('(?:^|' + BS + 'n)[ ' + BS + 't]*(?:export' + BS + 's+)?(?:const|let|var)' + BS + 's+' + name + BS + 's*=' + BS + 's*', 'g');
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        const lit = readJsLiteral(src, m.index + m[0].length, env);
+        if (!lit) continue;
+        let k = lit.end;
+        while (k < src.length && (src[k] === ' ' || src[k] === '\t' || src[k] === '\r')) k++;
+        const tail = k >= src.length ? '' : src[k];
+        if (tail !== '' && tail !== ';' && tail !== ',' && tail !== '\n' && tail !== '}') continue;
+        env[name] = lit.value;
+        progress = true;
+        break;
+      }
+    }
+    if (!progress) break;
+  }
+  return env;
+}
+
+/**
+ * 从 DSH 的压缩后端源码里读出格式常量；读不到就用内置快照。
+ * 0.2.0 起兼容反引号模板与插值，并追踪 recent-messages 标签。
+ * @returns {{openTag:string,closeTag:string,recentOpenTag:string,recentCloseTag:string,preamble:string,source:string|null,changed:boolean,error:string|null}}
  */
 function checkpointFormat() {
   const file = compactionFileCandidates().find((p) => { try { return existsSync(p); } catch (_) { return false; } });
@@ -186,21 +309,22 @@ function checkpointFormat() {
   if (formatCache.value && formatCache.file === file && st && formatCache.mtimeMs === st.mtimeMs) return formatCache.value;
   let src = '';
   try { src = readFileSync(file, 'utf8'); } catch (_) { return { ...FORMAT_BASELINE, source: file, changed: false, error: 'unreadable' }; }
-  const grab = (name) => {
-    const m = src.match(new RegExp('const ' + name + ' = "((?:[^"\\\\]|\\\\.)*)";'));
-    if (!m) return undefined;
-    try { return JSON.parse('"' + m[1] + '"'); } catch (_) { return undefined; }
-  };
-  const openTag = grab('SUMMARY_OPEN_TAG');
-  const closeTag = grab('SUMMARY_CLOSE_TAG');
-  const preamble = grab('CHECKPOINT_PREAMBLE');
+  const env = readCompactionConstants(src);
+  const openTag = env.SUMMARY_OPEN_TAG;
+  const closeTag = env.SUMMARY_CLOSE_TAG;
+  const preamble = env.CHECKPOINT_PREAMBLE;
+  const recentOpenTag = env.RECENT_OPEN_TAG || '';
+  const recentCloseTag = env.RECENT_CLOSE_TAG || '';
   const ok = typeof openTag === 'string' && openTag.length > 0
     && typeof closeTag === 'string' && closeTag.length > 0
     && typeof preamble === 'string' && preamble.length > 0;
   const value = ok
     ? {
-        openTag, closeTag, preamble, source: file, error: null,
-        changed: openTag !== FORMAT_BASELINE.openTag || closeTag !== FORMAT_BASELINE.closeTag || preamble !== FORMAT_BASELINE.preamble,
+        openTag, closeTag, recentOpenTag, recentCloseTag, preamble, source: file, error: null,
+        changed: openTag !== FORMAT_BASELINE.openTag || closeTag !== FORMAT_BASELINE.closeTag
+          || preamble !== FORMAT_BASELINE.preamble
+          || recentOpenTag !== FORMAT_BASELINE.recentOpenTag
+          || recentCloseTag !== FORMAT_BASELINE.recentCloseTag,
       }
     : { ...FORMAT_BASELINE, source: file, changed: false, error: 'unreadable' };
   formatCache.file = file;
@@ -259,17 +383,26 @@ function splitFramed(text, fmt) {
   };
 }
 
-/** 拆检查点：是否仍符合 DSH 的标准格式，以及可编辑的正文。 */
+/** 拆检查点：首块以开标签结尾、末块以闭标签开头（可带 recent-messages），中间块是可编辑摘要。 */
 function checkpointBody(e, fmt) {
   const content = Array.isArray(e && e.data && e.data.content) ? e.data.content : [];
-  const first = content[0] && content[0].type === 'text' ? String(content[0].text ?? '') : '';
-  const last = content.length > 1 && content[content.length - 1] && content[content.length - 1].type === 'text'
-    ? String(content[content.length - 1].text ?? '') : '';
-  const standard = content.length >= 2
+  const allText = content.every((b) => b && b.type === 'text');
+  const first = allText && content.length > 0 ? String(content[0].text ?? '') : '';
+  const last = allText && content.length > 1 ? String(content[content.length - 1].text ?? '') : '';
+  let standard = allText && content.length >= 2
     && first.trimEnd().endsWith(fmt.openTag)
-    && last.trim() === fmt.closeTag
-    && content.every((b) => b && b.type === 'text');
-  return { content, standard, body: standard ? textOfBlocks(content.slice(1, -1)) : textOfBlocks(content) };
+    && last.trimStart().startsWith(fmt.closeTag);
+  if (standard) {
+    const after = last.trimStart().slice(fmt.closeTag.length).trim();
+    if (after && fmt.recentOpenTag && fmt.recentCloseTag) {
+      standard = after.startsWith(fmt.recentOpenTag) && after.endsWith(fmt.recentCloseTag);
+    }
+  }
+  const raw = rawOfBlocks(content);
+  return {
+    content, standard, raw,
+    body: standard ? textOfBlocks(content.slice(1, -1)) : textOfBlocks(content),
+  };
 }
 
 /** 找检查点：seq 优先，其次按界面上看到的正文匹配；只有一个时直接用它。 */
@@ -277,7 +410,6 @@ function findCheckpoint(events, body, fmt) {
   const cps = events.filter((e) => isCheckpointEvent(e));
   if (!cps.length) return null;
   if (Number.isInteger(body.seq)) return cps.find((e) => e.seq === body.seq) || null;
-  // 界面第几张压缩卡片（清空正文后没有文字可匹配，只能靠顺序）
   if (Number.isInteger(body.checkpointIndex) && body.checkpointIndex >= 0 && body.checkpointIndex < cps.length) return cps[body.checkpointIndex];
   const want = norm(body.text || '');
   if (want) {
@@ -300,12 +432,11 @@ function summaryEventOf(events, ev) {
   return events.find((e) => e.type === 'compaction/summary' && e.data && e.data.compactionId === cid) || null;
 }
 
-/** 改检查点正文：保留 DSH 的前言/开闭标签，只换中间；非标准格式则整体替换。 */
+/** 改检查点摘要正文：首块/末块原样保留（前言、recent-messages 都不动）；非标准格式则整体替换。 */
 function applyCheckpointEdit(ev, next, fmt) {
   const parts = checkpointBody(ev, fmt);
   if (parts.standard) {
-    const c = parts.content;
-    ev.data.content = [c[0], { type: 'text', text: next }, c[c.length - 1]];
+    ev.data.content = [parts.content[0], { type: 'text', text: next }, parts.content[parts.content.length - 1]];
   } else {
     ev.data.content = [{ type: 'text', text: next }];
   }
@@ -320,21 +451,35 @@ function syncCounterpart(events, ev, next) {
   return true;
 }
 
+/** 反向同步：编辑 compaction/summary 时，把对应检查点的摘要正文一起换掉（保留框架）。 */
+function syncCheckpointOfSummary(events, summaryEv, next, fmt) {
+  const cid = summaryEv && summaryEv.data ? summaryEv.data.compactionId : undefined;
+  if (cid === undefined) return false;
+  const cp = events.find((e) => isCheckpointEvent(e) && e.data && e.data.source && e.data.source.compactionId === cid);
+  if (!cp) return false;
+  const parts = checkpointBody(cp, fmt);
+  if (parts.standard) cp.data.content = [parts.content[0], { type: 'text', text: next }, parts.content[parts.content.length - 1]];
+  else cp.data.content = [{ type: 'text', text: next }];
+  return true;
+}
+
 /** 处理 /read 的 checkpoint / summary。 */
 function readCompactionTarget(body) {
-  const hit = loadSession(body.session);
+  const hit = loadSession(body.session, body.lang);
   if (!hit) return null;
   const fmt = checkpointFormat();
+  const ZW = String.fromCharCode(0x200b);
   if (body.kind === 'checkpoint') {
     const ev = findCheckpoint(hit.events, body, fmt);
     if (!ev) return null;
     if (ev.ambiguous) return { ambiguous: true, sessions: [body.session] };
     const parts = checkpointBody(ev, fmt);
+    const editable = parts.standard ? parts.body : parts.raw;
     return {
       session: body.session, file: hit.file, events: hit.events, seq: ev.seq,
       standard: parts.standard,
-      text: rawOfBlocks(parts.content) === '\u200b' ? '' : rawOfBlocks(parts.content),
-      body: parts.body,
+      text: editable === ZW ? '' : editable,
+      body: parts.body, raw: parts.raw,
     };
   }
   const ev = Number.isInteger(body.seq)
@@ -344,75 +489,126 @@ function readCompactionTarget(body) {
   return { session: body.session, file: hit.file, events: hit.events, seq: ev.seq, standard: true, text: textOfBlocks(ev.data && ev.data.summary) };
 }
 
-/** 处理 /edit 的 checkpoint / summary；返回 {code, obj}。 */
+
+/** 带 HTTP 状态码的编辑错误。 */
+function editFail(code, message) {
+  const e = new Error(message);
+  e.statusCode = code;
+  return e;
+}
+
+/** 读取压缩目标在给定事件列表中的可编辑文本。 */
+function editableCompactionText(ev, kind, fmt) {
+  if (kind === 'checkpoint') {
+    const parts = checkpointBody(ev, fmt);
+    return parts.standard ? parts.body : parts.raw;
+  }
+  return textOfBlocks(ev && ev.data && ev.data.summary);
+}
+
+/** 处理 /edit 的 checkpoint / summary；所有修改都在最新日志上按 seq 重新应用。 */
 async function editCompaction(ctx, body) {
-  const found = loadSession(body.session);
+  const found = loadSession(body.session, body.lang);
   if (!found) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
   if (isRunning(ctx, body.session)) return { code: 409, obj: { ok: false, error: smsg(body, 'running') } };
   const fmt = checkpointFormat();
-  let ev = null;
+  let seq = Number.isInteger(body.seq) ? body.seq : null;
+  let probe = null;
   if (body.kind === 'checkpoint') {
-    ev = Number.isInteger(body.seq) ? found.events.find((e) => e.seq === body.seq && isCheckpointEvent(e)) || null : null;
-    if (!ev) {
+    if (seq !== null) {
+      probe = found.events.find((e) => e.seq === seq && isCheckpointEvent(e)) || null;
+      if (!probe) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
+    } else {
       const picked = findCheckpoint(found.events, body, fmt);
       if (picked && picked.ambiguous) return { code: 409, obj: { ok: false, error: smsg(body, 'ambiguous') } };
-      ev = picked || null;
+      probe = picked || null;
+      if (!probe) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
+      seq = probe.seq;
     }
   } else {
-    ev = Number.isInteger(body.seq)
-      ? found.events.find((e) => e.seq === body.seq && e.type === 'compaction/summary') || null
-      : found.events.filter((e) => e.type === 'compaction/summary').pop() || null;
-  }
-  if (!ev) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
-  const before = body.kind === 'checkpoint'
-    ? rawOfBlocks(ev.data && ev.data.content)
-    : textOfBlocks(ev.data && ev.data.summary);
-  const notices = noticesFor(found.events, body.lang);
-  if (body.dry) return { code: 200, obj: { ok: true, dry: true, seq: ev.seq, kind: body.kind, before: before.slice(0, 60), beforeFull: before.slice(0, 4000), notices } };
-  const next = String(body.newText ?? '');
-  // 允许清空；空正文写一个零宽占位，避免给模型发一条真正空的消息
-  const storeText = next === '' ? '\u200b' : next;
-  let standard = true;
-  let syncText = next;
-  let synced = false;
-  if (body.kind === 'checkpoint') {
-    // 编辑框里给的是原文；按追踪到的标签判断它还是不是标准格式
-    const split = splitFramed(storeText, fmt);
-    standard = split.framed;
-    if (split.framed) {
-      ev.data.content = [
-        { type: 'text', text: split.head },
-        { type: 'text', text: split.body },
-        { type: 'text', text: split.tail },
-      ];
+    if (seq !== null) {
+      probe = found.events.find((e) => e.seq === seq && e.type === 'compaction/summary') || null;
+      if (!probe) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
     } else {
-      ev.data.content = [{ type: 'text', text: storeText }];
+      probe = found.events.filter((e) => e.type === 'compaction/summary').pop() || null;
+      if (!probe) return { code: 404, obj: { ok: false, error: smsg(body, 'notFound') } };
+      seq = probe.seq;
     }
-    syncText = split.framed ? split.body : storeText;
-    synced = syncCounterpart(found.events, ev, syncText);
-  } else {
-    ev.data.summary = [{ type: 'text', text: next }];
-    synced = syncCounterpart(found.events, ev, next);
   }
+  const beforeNow = editableCompactionText(probe, body.kind, fmt);
+  const notices = noticesFor(found.events, body.lang);
+  const standardNow = body.kind === 'checkpoint' ? checkpointBody(probe, fmt).standard : true;
+  if (body.dry) {
+    return { code: 200, obj: { ok: true, dry: true, seq, kind: body.kind, standard: standardNow, before: beforeNow.slice(0, 60), beforeFull: beforeNow.slice(0, 4000), notices } };
+  }
+  const next = String(body.newText ?? '');
+  const ZW = String.fromCharCode(0x200b);
   let done;
   try {
-    done = await commitLog(ctx, body.session, found.file, found.events);
+    done = await commitLog(ctx, body.session, found.file, (events) => {
+      const ev = events.find((e) => e.seq === seq);
+      if (!ev) throw editFail(404, smsg(body, 'notFound'));
+      let before = '';
+      let standard = true;
+      let synced = false;
+      let summaryText = next;
+      if (body.kind === 'checkpoint') {
+        if (!isCheckpointEvent(ev)) throw editFail(409, smsg(body, 'changed'));
+        const parts = checkpointBody(ev, fmt);
+        before = parts.standard ? parts.body : parts.raw;
+        const storeText = next === '' ? ZW : next;
+        if (parts.standard) {
+          ev.data.content = [parts.content[0], { type: 'text', text: storeText }, parts.content[parts.content.length - 1]];
+          summaryText = storeText;
+          standard = true;
+        } else {
+          const split = splitFramed(storeText, fmt);
+          standard = split.framed;
+          if (split.framed) {
+            ev.data.content = [
+              { type: 'text', text: split.head },
+              { type: 'text', text: split.body },
+              { type: 'text', text: split.tail },
+            ];
+            summaryText = split.body;
+          } else {
+            ev.data.content = [{ type: 'text', text: storeText }];
+            summaryText = storeText;
+          }
+        }
+        synced = syncCounterpart(events, ev, summaryText);
+      } else {
+        if (ev.type !== 'compaction/summary') throw editFail(409, smsg(body, 'changed'));
+        before = textOfBlocks(ev.data && ev.data.summary);
+        ev.data.summary = [{ type: 'text', text: next }];
+        synced = syncCheckpointOfSummary(events, ev, next, fmt);
+      }
+      return { before, standard, synced, summaryText };
+    }, { lang: body.lang });
   } catch (e) {
-    return { code: 500, obj: { ok: false, error: String((e && e.message) || e), notices } };
+    const code = Number.isInteger(e && e.statusCode) ? e.statusCode : 500;
+    return { code, obj: { ok: false, error: String((e && e.message) || e), notices } };
   }
-  // 与其它编辑一致：记「保存前内容」给「还原」撤销上一次保存；会话继续往前走后由 undoFor 作废
-  const ukey = undoKey(body.session, ev.seq, 0);
+  const value = done.value || {};
+  const ukey = undoKey(body.session, seq, 0);
   if (body.restore) UNDO.delete(ukey);
-  else if (!UNDO.has(ukey)) UNDO.set(ukey, { text: before, kind: 'checkpoint', field: 'raw', blockIndex: 0, anchorSeq: found.events.length ? found.events[found.events.length - 1].seq : undefined });
+  else if (!UNDO.has(ukey)) UNDO.set(ukey, {
+    text: typeof value.before === 'string' ? value.before : beforeNow,
+    kind: body.kind === 'checkpoint' ? 'checkpoint' : 'summary',
+    field: body.kind === 'checkpoint' ? 'body' : 'text',
+    blockIndex: 0,
+    anchorSeq: done.lastSeq,
+  });
+  const bodyOut = body.kind === 'checkpoint' ? value.summaryText : next;
   return {
     code: 200,
     obj: {
-      ok: true, seq: ev.seq, kind: body.kind, standard, synced, events: done.count,
-      body: body.kind === 'checkpoint' ? (splitFramed(next, fmt).framed ? splitFramed(next, fmt).body : next) : next,
-      notices,
+      ok: true, seq, kind: body.kind, standard: value.standard !== false, synced: !!value.synced,
+      events: done.count, body: bodyOut, notices, direct: !!done.direct, mode: done.mode,
     },
   };
 }
+
 
 // 数据目录只在这一处解析，其余读取路径全部相对它拼接，不写死任何绝对路径。
 // Windows 的 Electron 主进程没有 HOME，所以逐级兜底到 os.homedir()。
@@ -436,52 +632,141 @@ function findFile(id) {
   return null;
 }
 
-// DSH 的会话日志是「多帧」zstd：第 1 帧只装题头，之后每批事件各起一帧。
-// Node 的 zstdDecompressSync 只解第一帧，直接解整份文件会只剩题头，必须逐帧解。
-const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
-function decompressFrames(buf) {
-  const starts = [];
-  for (let i = buf.indexOf(ZSTD_MAGIC); i >= 0; i = buf.indexOf(ZSTD_MAGIC, i + ZSTD_MAGIC.length)) starts.push(i);
-  if (starts.length === 0) return zstdDecompressSync(buf);
-  if (starts.length === 1 && starts[0] === 0) return zstdDecompressSync(buf);
-  const parts = [];
-  let k = 0;
-  while (k < starts.length) {
-    let endIdx = k + 1;
-    let decoded = null;
-    while (endIdx <= starts.length) {
-      const end = endIdx < starts.length ? starts[endIdx] : buf.length;
-      try { decoded = zstdDecompressSync(buf.subarray(starts[k], end)); break; } catch { endIdx += 1; }
+// DSH 0.4 的会话日志是结构化多帧 zstd，不能靠魔数扫描切片：
+// 这里按 Zstandard 帧头/块头走帧，末尾不完整帧单独报出，逐帧解码与 DSH 一致。
+const ZSTD_MAGIC = 0xfd2fb528;
+const NL = String.fromCharCode(10);
+function scanZstdFrames(buf, maxFrames) {
+  const limit = Number.isInteger(maxFrames) && maxFrames > 0 ? maxFrames : Number.POSITIVE_INFINITY;
+  const frames = [];
+  let offset = 0;
+  while (offset < buf.length) {
+    const start = offset;
+    if (buf.length - offset < 4) return { frames, tornStart: start };
+    if (buf.readUInt32LE(offset) !== ZSTD_MAGIC) throw new Error('会话日志损坏：字节 ' + offset + ' 处不是 zstd 帧头');
+    offset += 4;
+    if (offset === buf.length) return { frames, tornStart: start };
+    const descriptor = buf.readUInt8(offset);
+    offset += 1;
+    if ((descriptor & 0x18) !== 0) throw new Error('会话日志损坏：zstd 帧头保留位非零');
+    const contentSizeFlag = descriptor >>> 6;
+    const singleSegment = (descriptor & 0x20) !== 0;
+    const checksum = (descriptor & 0x04) !== 0;
+    const dictionaryFlag = descriptor & 0x03;
+    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag;
+    const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
+    const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
+    if (buf.length - offset < remainingHeaderBytes) return { frames, tornStart: start };
+    offset += remainingHeaderBytes;
+    for (;;) {
+      if (buf.length - offset < 3) return { frames, tornStart: start };
+      const blockHeader = buf.readUIntLE(offset, 3);
+      offset += 3;
+      const lastBlock = (blockHeader & 1) !== 0;
+      const blockType = (blockHeader >>> 1) & 0x03;
+      const blockSize = blockHeader >>> 3;
+      if (blockType === 0x03) throw new Error('会话日志损坏：zstd 块类型保留值');
+      const payloadBytes = blockType === 0x01 ? 1 : blockSize;
+      if (buf.length - offset < payloadBytes) return { frames, tornStart: start };
+      offset += payloadBytes;
+      if (lastBlock) break;
     }
-    if (decoded) { parts.push(decoded); k = endIdx; } else { k += 1; }
+    if (checksum) {
+      if (buf.length - offset < 4) return { frames, tornStart: start };
+      offset += 4;
+    }
+    frames.push({ start, end: offset });
+    if (frames.length === limit) return { frames };
   }
-  return Buffer.concat(parts);
-}
-function readEvents(file) {
-  const text = decompressFrames(readFileSync(file)).toString('utf8');
-  return text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { frames };
 }
 
-// 物理编码必须与 DSH 一致：第 1 帧只装题头一行，之后的事件另起帧。
+function decodeLogBuffer(buf, lang) {
+  const L = lang || 'zh';
+  if (!buf || buf.length === 0) throw editFail(409, smsg({ lang: L }, 'tornLog'));
+  let scanned;
+  try { scanned = scanZstdFrames(buf); }
+  catch (e) { throw editFail(500, String((e && e.message) || e)); }
+  if (scanned.tornStart !== undefined) throw editFail(409, smsg({ lang: L }, 'tornLog'));
+  if (!scanned.frames.length) throw editFail(409, '会话日志没有完整的 zstd 帧');
+  const parts = [];
+  for (let i = 0; i < scanned.frames.length; i++) {
+    const fr = scanned.frames[i];
+    let out;
+    try { out = zstdDecompressSync(buf.subarray(fr.start, fr.end)); }
+    catch (e) { throw editFail(409, '第 ' + (i + 1) + ' 个 zstd 帧解压失败：' + String((e && e.message) || e)); }
+    if (i === 0 && (out.length === 0 || out.indexOf(0x0a) !== out.length - 1)) {
+      throw editFail(409, '会话日志损坏：第一帧不是单独一行 session 题头');
+    }
+    parts.push(out);
+  }
+  const text = Buffer.concat(parts).toString('utf8');
+  const lines = text.split(NL).filter((l) => l.length > 0);
+  const events = [];
+  for (let i = 0; i < lines.length; i++) {
+    try { events.push(JSON.parse(lines[i])); }
+    catch (e) { throw editFail(409, '第 ' + (i + 1) + ' 行 JSON 解析失败：' + String((e && e.message) || e)); }
+  }
+  if (!events.length || !events[0] || events[0].type !== 'session') throw editFail(409, '会话日志缺少 session 题头');
+  for (let i = 1; i < events.length; i++) {
+    if (!events[i] || events[i].seq !== i - 1) {
+      throw editFail(409, '会话日志序号不连续：第 ' + i + ' 个事件的 seq 是 ' + (events[i] && events[i].seq) + '，期望 ' + (i - 1));
+    }
+  }
+  return events;
+}
+
+function readEvents(file, lang) {
+  return decodeLogBuffer(readFileSync(file), lang);
+}
+
+const ZSTD_FRAME_OPTIONS = (() => {
+  try {
+    const flag = zlibConstants && zlibConstants.ZSTD_c_checksumFlag;
+    if (Number.isInteger(flag)) return { params: { [flag]: 1 } };
+  } catch (_) {}
+  return undefined;
+})();
+
+function zstdFrame(buf) {
+  return ZSTD_FRAME_OPTIONS ? zstdCompressSync(buf, ZSTD_FRAME_OPTIONS) : zstdCompressSync(buf);
+}
+
+// 物理编码与 DSH 一致：第一帧只装题头一行，之后事件另起一帧（带校验和）。
 export function encodeLog(events) {
   if (!Array.isArray(events) || events.length === 0) throw new Error('日志为空');
   if (!events[0] || events[0].type !== 'session') throw new Error('日志第一条必须是 session 题头，已放弃写入');
-  const headerFrame = zstdCompressSync(Buffer.from(JSON.stringify(events[0]) + '\n', 'utf8'));
-  const body = events.slice(1).map((e) => JSON.stringify(e) + '\n').join('');
+  for (let i = 1; i < events.length; i++) {
+    if (!events[i] || events[i].seq !== i - 1) throw new Error('日志序号不连续，已放弃写入');
+  }
+  const headerFrame = zstdFrame(Buffer.from(JSON.stringify(events[0]) + NL, 'utf8'));
+  const body = events.slice(1).map((e) => JSON.stringify(e) + NL).join('');
   if (body === '') return headerFrame;
-  return Buffer.concat([headerFrame, zstdCompressSync(Buffer.from(body, 'utf8'))]);
+  return Buffer.concat([headerFrame, zstdFrame(Buffer.from(body, 'utf8'))]);
 }
 
+// 原子替换：临时文件与目标同目录 → 写完 fsync → rename 覆盖。
+// 不依赖宿主 write handle，所以这个同步块内任何 DSH 异步追加都插不进来。
 function writeBytes(file, bytes) {
-  const tmp = file + '.msg-edit-tmp';
+  let mode = 0o600;
+  try { mode = statSync(file).mode & 0o777; } catch (_) {}
+  const tmp = file + '.msg-edit-' + process.pid + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '.tmp';
+  let fd = null;
   try {
-    writeFileSync(tmp, bytes);
+    fd = openSync(tmp, 'wx', mode);
+    let off = 0;
+    while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
     renameSync(tmp, file);
   } catch (e) {
-    try { unlinkSync(tmp); } catch {}
+    try { if (fd !== null) closeSync(fd); } catch (_) {}
+    try { unlinkSync(tmp); } catch (_) {}
     throw e;
   }
 }
+
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const textOf = (m) => (m && Array.isArray(m.content) ? m.content.filter((b) => b.type === 'text').map((b) => b.text).join('') : '');
@@ -505,8 +790,43 @@ function deepFreezeAll(value) {
   return value;
 }
 
-// 写完盘之后，把同一个会话在内存里的历史也换成新内容，并清掉快照缓存。
-// 少了这一步，切走再回来时客户端拿到的是内存里的旧文本（磁盘却是新的）。
+// 写完盘之后，把同一个会话在内存里的历史也换成新内容，并清掉快照与派生缓存。
+// 某个 seq 如果注册过消息投影（如 DSH 0.4 的图片卸载投影），先在原位置重算该投影，
+// 避免旧投影把刚改的文本又盖回旧值；算不出来就删掉该条，让派生逻辑退回原始事件。
+function reprojectChangedEvent(target, surface, state, seq) {
+  if (!state || !state.projectedMessages || typeof state.projectedMessages.delete !== 'function') return;
+  try {
+    const projs = surface && Reflect.get(surface, 'projections');
+    const ev = Array.isArray(target.log) ? target.log.find((e) => e && e.seq === seq) : null;
+    if (!ev || !Array.isArray(projs)) { state.projectedMessages.delete(seq); return; }
+    const matching = projs.filter((p) => p && p.type === ev.type && typeof p.project === 'function');
+    if (!matching.length) { state.projectedMessages.delete(seq); return; }
+    let applied = false;
+    for (const proj of matching) {
+      try {
+        const map = proj.project(ev, {
+          nodes: state.nodes || [],
+          get events() { return target.log; },
+          baseSeq: 0,
+          messages: state.projectedMessages,
+        });
+        let hasThis = false;
+        if (map && typeof map[Symbol.iterator] === 'function') {
+          for (const [s, m] of map) {
+            state.projectedMessages.set(s, deepFreezeAll(m));
+            if (s === seq) hasThis = true;
+          }
+        }
+        if (!hasThis) state.projectedMessages.delete(seq);
+        applied = true;
+      } catch (_) {}
+    }
+    if (!applied) state.projectedMessages.delete(seq);
+  } catch (_) {
+    try { state.projectedMessages.delete(seq); } catch (_) {}
+  }
+}
+
 function syncLiveSession(ctx, id, freshEvents) {
   // 同一个会话 id 可能同时存在两个活着的 Session 实例：会话仓库里的那份，
   // 和正在跑的 agent 自己持有的那份。只改仓库那份，agent 下一次请求仍然用它的旧历史。
@@ -543,13 +863,16 @@ function syncLiveSession(ctx, id, freshEvents) {
       if (Array.isArray(dataEvents)) {
         const at = dataEvents.findIndex((e) => e && e.seq === old.seq);
         if (at >= 0) dataEvents[at] = nextEvent;
-        try { Reflect.set(data, 'eventsSnapshot', undefined); } catch {}
+        try { Reflect.set(data, 'eventsSnapshot', undefined); } catch (_) {}
       }
       changedSeqs.push(old.seq);
       changed++;
     }
     if (!changed) continue;
     target.eventsSnapshot = void 0;
+    const surface = Reflect.get(target, 'surfaceManager');
+    const surfaceState = surface && Reflect.get(surface, '_state');
+    for (const seq of changedSeqs) reprojectChangedEvent(target, surface, surfaceState, seq);
     const bump = invalidateDerivedHistory(target);
     const probe = probeDerived(target, freshEvents, changedSeqs);
     const slot = ti === 0 && owned !== live ? 'store' : (target === owned ? 'agent' : 'store');
@@ -560,11 +883,13 @@ function syncLiveSession(ctx, id, freshEvents) {
   return total;
 }
 
-
 function invalidateDerivedHistory(live) {
   const surface = Reflect.get(live, 'surfaceManager');
   const state = surface && Reflect.get(surface, '_state');
-  if (state && Number.isInteger(state.contentGeneration)) { state.contentGeneration += 1; return { ok: true, generation: state.contentGeneration }; }
+  if (state && Number.isInteger(state.contentGeneration)) {
+    state.contentGeneration += 1;
+    return { ok: true, generation: state.contentGeneration };
+  }
   return { ok: false, reason: surface ? 'no _state.contentGeneration' : 'no surfaceManager' };
 }
 
@@ -587,6 +912,7 @@ function probeDerived(live, freshEvents, seqs) {
   } catch (err) { return { error: String((err && err.message) || err) }; }
 }
 
+
 export const DIAG = { last: null };
 
 // 最近一次保存的「保存前内容」，给「还原」键用来撤销已保存的修改。
@@ -608,38 +934,147 @@ export function undoFor(session, seq, blockIndex, lastSeq) {
   return { undo: u.text, undoVia: u.via, undoMessageSeq: u.messageSeq, undoField: u.field };
 }
 
-// 写一笔事务：能拿到写租约就拿，拿不到就直接原子改写；写完自己解压回读验条数，
-// 再让 DSH 自己读一遍（打不开这条会话时跳过），任何一步不对就原样写回。
-export async function commitLog(ctx, id, file, events) {
-  const sp = storeOf(ctx);
-  const before = readFileSync(file);
-  let lease = null;
-  if (sp) { try { lease = await sp.open(id, 'write'); } catch { lease = null; } }
+// 写一笔事务：同一会话的插件写入先串行；有活写句柄先排空它，再在同一个同步块里
+// 读最新日志 → 在最新事件上应用修改 → 原子替换 → 回读校验 → 同步运行时内存。
+// 拿不到锁（别的窗口/进程持有写租约）就明确 409，不再无锁整文件覆盖。
+const COMMIT_CHAINS = new Map();
+function withCommitLock(id, task) {
+  const prev = COMMIT_CHAINS.get(id) || Promise.resolve();
+  const run = prev.catch(() => {}).then(task);
+  const tail = run.then(() => undefined, () => undefined);
+  COMMIT_CHAINS.set(id, tail);
+  return run.finally(() => { if (COMMIT_CHAINS.get(id) === tail) COMMIT_CHAINS.delete(id); });
+}
+
+function writerInfo(sp, id) {
+  const tracker = sp && Reflect.get(sp, 'tracker');
+  const writers = tracker && Reflect.get(tracker, 'writers');
+  if (!writers || typeof writers.has !== 'function' || typeof writers.get !== 'function') {
+    return { accessible: false, tracked: false, writer: null };
+  }
+  if (!writers.has(id)) return { accessible: true, tracked: false, writer: null };
+  return { accessible: true, tracked: true, writer: writers.get(id) || null };
+}
+
+function isAlreadyOwned(e) {
+  const name = e && e.name ? String(e.name) : '';
+  const msg = e && e.message ? String(e.message) : '';
+  return name === 'SessionAlreadyOwnedError' || name === 'SessionAlreadyExistsError'
+    || msg.includes('active write handle') || msg.includes('already owned') || msg.includes('already exists');
+}
+
+function isClosedHandle(e) {
+  const name = e && e.name ? String(e.name) : '';
+  const msg = e && e.message ? String(e.message) : '';
+  return name === 'SessionHandleClosedError' || msg.includes('closed');
+}
+
+function tuneLiveWriter(writer, count) {
+  if (!writer) return;
   try {
-    writeBytes(file, encodeLog(events));
-    const back = readEvents(file);
-    if (back.length !== events.length || !back[0] || back[0].type !== 'session') {
-      throw new Error('回验失败：写后读回 ' + back.length + ' 条，期望 ' + events.length + ' 条');
-    }
+    const st = writer.state;
+    if (st && typeof st === 'object') st.primed = undefined;
+  } catch (_) {}
+  try { if ('observedLength' in writer) writer.observedLength = count; } catch (_) {}
+}
+
+async function flushWriter(writer) {
+  if (writer && typeof writer.drainLive === 'function') {
+    await writer.drainLive();
+    if (typeof writer.flush === 'function') await writer.flush();
+    return;
+  }
+  throw new Error('活会话写句柄没有 drainLive，无法安全排空');
+}
+
+export async function commitLog(ctx, id, file, mutate, opts = {}) {
+  if (typeof mutate !== 'function') throw new Error('commitLog 需要传入基于最新日志的同步修改函数');
+  const lang = opts.lang || 'zh';
+  return withCommitLock(id, async () => {
+    const sp = storeOf(ctx);
+    let lease = null;
+    let writer = null;
+    let mode = 'unmanaged';
     if (sp) {
-      try {
-        const reader = await sp.open(id, 'read');
-        let got = -1;
-        try { got = (await reader.read()).events.length; } finally { try { await reader.close(); } catch {} }
-        if (got !== events.length - 1) throw new Error('回验失败：DSH 读回 ' + got + ' 条，期望 ' + (events.length - 1) + ' 条');
-      } catch (e) {
-        if (/回验失败/.test(String(e && e.message ? e.message : e))) throw e;
-        // 会话不在活动列表里时 DSH 打不开，跳过这一步
+      let info = writerInfo(sp, id);
+      if (info.tracked) {
+        if (!info.writer) throw editFail(409, smsg({ lang }, 'busy'));
+        if (info.writer.closing || info.writer.closeCompletion) {
+          try { await info.writer.closeCompletion; } catch (_) {}
+          info = writerInfo(sp, id);
+          if (info.tracked) throw editFail(409, smsg({ lang }, 'busy'));
+        } else {
+          writer = info.writer;
+        }
+      }
+      if (writer) {
+        mode = 'live';
+        try {
+          await flushWriter(writer);
+        } catch (e) {
+          if (isClosedHandle(e)) {
+            try { await writer.closeCompletion; } catch (_) {}
+            writer = null;
+            try { lease = await sp.open(id, 'write'); mode = 'lease'; }
+            catch (e2) {
+              if (isAlreadyOwned(e2)) throw editFail(409, smsg({ lang }, 'busy'));
+              throw e2;
+            }
+          } else {
+            throw e;
+          }
+        }
+      } else {
+        try {
+          lease = await sp.open(id, 'write');
+          mode = 'lease';
+        } catch (e) {
+          if (isAlreadyOwned(e)) throw editFail(409, smsg({ lang }, 'busy'));
+          throw e;
+        }
       }
     }
-    // 磁盘已经对了，再把运行时内存里的同一条历史换成新内容，切会话回来才不会看到旧文本。
-    syncLiveSession(ctx, id, back);
-    return { count: events.length - 1, direct: !lease };
-  } catch (e) {
-    try { writeBytes(file, before); } catch (e2) { throw new Error('写入失败且回滚也失败：' + (e2 && e2.message ? e2.message : e2)); }
-    throw e;
-  } finally { if (lease) { try { await lease.close(); } catch {} } }
+
+    // ===== 从这里到 syncLiveSession 结束没有任何 await：DSH 的异步追加插不进来 =====
+    let before = null;
+    let replaced = false;
+    try {
+      before = readFileSync(file);
+      const events = decodeLogBuffer(before, lang);
+      const value = mutate(events);
+      if (value && typeof value.then === 'function') throw new Error('commitLog 的修改函数必须是同步的');
+      if (!Array.isArray(events) || events.length === 0 || !events[0] || events[0].type !== 'session') {
+        throw new Error('修改后日志缺少 session 题头');
+      }
+      for (let i = 1; i < events.length; i++) {
+        if (!events[i] || events[i].seq !== i - 1) throw new Error('修改后日志序号不连续');
+      }
+      const encoded = encodeLog(events);
+      writeBytes(file, encoded);
+      replaced = true;
+      const back = decodeLogBuffer(readFileSync(file), lang);
+      if (back.length !== events.length || !back[0] || back[0].type !== 'session') {
+        throw new Error('回验失败：写后读回 ' + back.length + ' 条，期望 ' + events.length + ' 条');
+      }
+      if (writer) tuneLiveWriter(writer, back.length - 1);
+      const liveChanged = syncLiveSession(ctx, id, back);
+      if (DIAG.last) DIAG.last = { ...DIAG.last, via: mode, liveChanged };
+      return {
+        count: back.length - 1, direct: mode === 'unmanaged', mode, value,
+        lastSeq: back.length ? back[back.length - 1].seq : undefined,
+      };
+    } catch (e) {
+      if (replaced) {
+        try { writeBytes(file, before); }
+        catch (e2) { throw new Error('写入失败且回滚也失败：' + ((e2 && e2.message) || e2)); }
+      }
+      throw e;
+    } finally {
+      if (lease) { try { await lease.close(); } catch (_) {} }
+    }
+  });
 }
+
 
 // —— 按位置定位（首选）。界面上的消息顺序与日志里的事件顺序一致，
 //    所以「第几轮 + 本轮第几条」比拿渲染后的文字去比可靠：代码块会被插入
@@ -716,10 +1151,10 @@ function mirrorInboxImage(events, message, oldId, nextAttachment, imageIndex) {
   return changed;
 }
 
-function loadSession(sessionId) {
+function loadSession(sessionId, lang) {
   const found = findFile(sessionId);
   if (!found) return null;
-  return { file: found.file, events: readEvents(found.file) };
+  return { file: found.file, events: readEvents(found.file, lang) };
 }
 
 // 界面节点的 node-key 里带着消息 id：input-message{uuid}，与日志 data.id 一致。
@@ -910,7 +1345,7 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
-export { checkpointFormat, checkpointBody, noticesFor, readCompactionTarget, editCompaction, findCheckpoint, EXPECTED_LOG_VERSION };
+export { checkpointFormat, checkpointBody, noticesFor, readCompactionTarget, editCompaction, findCheckpoint, EXPECTED_LOG_VERSION, readEvents, decodeLogBuffer, scanZstdFrames };
 
 export function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
@@ -929,7 +1364,7 @@ export function apply(ctx) {
           // 契约自检：会话日志版本 / DSH 压缩格式。界面上没有任何常驻元素，只在不对时冒一条提示。
           const body = await readBody(req);
           const found = typeof body.session === 'string' && body.session ? findFile(body.session) : null;
-          const events = found ? readEvents(found.file) : [];
+          const events = found ? readEvents(found.file, body.lang) : [];
           return send(res, 200, { ok: true, notices: noticesFor(events, body.lang) });
         }
         if (url.pathname === PREFIX + '/read' && req.method === 'POST') {
@@ -1044,7 +1479,7 @@ export function apply(ctx) {
           {
             const found = findFile(body.session);
             if (found) {
-              const events = readEvents(found.file);
+              const events = readEvents(found.file, body.lang);
               // 图片请求没有 seq：不能拿 undefined 去匹配，否则会命中没有 seq 的 session 题头
               const ev = Number.isInteger(body.seq) ? events.find((e) => e.seq === body.seq) : null;
               if (ev) hit = { session: body.session, file: found.file, events, seq: body.seq, event: ev };
@@ -1064,107 +1499,177 @@ export function apply(ctx) {
           if (hit.ambiguous) return send(res, 409, { ok: false, error: smsg(body, 'ambiguous'), sessions: hit.sessions });
           if (isRunning(ctx, hit.session)) return send(res, 409, { ok: false, error: smsg(body, 'running') });
 
+          const targetSeq = hit.seq;
+          const ZW = String.fromCharCode(0x200b);
+
           // 用户消息的正文存在 inbox 的 inserted 里：改那一份，并把同 id 的空 user/message 一起补上。
+          // 真正的修改在 commitLog 里按 seq 对最新日志重新应用，避免覆盖读取后 DSH 追加的事件。
           if (hit.event.type === 'agent/inbox/spliced' && kind === 'user') {
             const ii = Number.isInteger(body.blockIndex) ? body.blockIndex : 0;
-            const item = (hit.event.data.inserted || [])[ii];
-            if (!item) return send(res, 409, { ok: false, error: smsg(body, 'noInsert') });
-            const before = textOf(item);
+            const item0 = (hit.event.data.inserted || [])[ii];
+            if (!item0) return send(res, 409, { ok: false, error: smsg(body, 'noInsert') });
+            const before0 = textOf(item0);
+            const reportInbox = { session: hit.session, seq: targetSeq, kind: 'user', via: 'inbox', blockIndex: ii, before: before0.slice(0, 60) };
+            if (body.dry) return send(res, 200, { ok: true, dry: true, ...reportInbox, beforeFull: before0.slice(0, 4000) });
             const newText = String(body.newText ?? '');
-            const reportInbox = { session: hit.session, seq: hit.seq, kind: 'user', via: 'inbox', blockIndex: ii, before: before.slice(0, 60) };
-            if (body.dry) return send(res, 200, { ok: true, dry: true, ...reportInbox, beforeFull: before.slice(0, 4000) });
-            const blocks = Array.isArray(item.content) ? item.content : [];
-            const bi = blocks.findIndex((b) => b.type === 'text');
-            if (bi >= 0) blocks[bi].text = newText;
-            else { item.content = [{ type: 'text', text: newText }]; }
-            let syncSeq = Number.isInteger(body.messageSeq) ? body.messageSeq : -1;
-            if (syncSeq < 0) {
-              const same = hit.events.find((e) => e.type === 'user/message' && e.data && e.data.id === item.id);
-              if (same) syncSeq = same.seq;
+            const done = await commitLog(ctx, hit.session, hit.file, (events) => {
+              const ev = events.find((e) => e.seq === targetSeq && e.type === 'agent/inbox/spliced');
+              if (!ev || !ev.data || !Array.isArray(ev.data.inserted)) throw editFail(409, smsg(body, 'changed'));
+              const item = ev.data.inserted[ii];
+              if (!item) throw editFail(409, smsg(body, 'noInsert'));
+              const before = textOf(item);
+              const blocks = Array.isArray(item.content) ? item.content : [];
+              const bi = blocks.findIndex((b) => b && b.type === 'text');
+              if (bi >= 0) blocks[bi].text = newText;
+              else item.content = [{ type: 'text', text: newText }];
+              let syncSeq = Number.isInteger(body.messageSeq) ? body.messageSeq : -1;
+              if (syncSeq < 0) {
+                const same = events.find((e) => e.type === 'user/message' && e.data && e.data.id === item.id);
+                if (same) syncSeq = same.seq;
+              }
+              const msg = syncSeq >= 0 ? events.find((e) => e.seq === syncSeq && e.type === 'user/message') : null;
+              if (msg && msg.data) {
+                if (!Array.isArray(msg.data.content)) msg.data.content = [];
+                const mi = msg.data.content.findIndex((b) => b && b.type === 'text');
+                if (mi >= 0) msg.data.content[mi].text = newText;
+                else msg.data.content.push({ type: 'text', text: newText });
+              }
+              return { before, syncSeq: syncSeq >= 0 ? syncSeq : undefined };
+            }, { lang: body.lang });
+            const before = done.value && typeof done.value.before === 'string' ? done.value.before : before0;
+            const syncSeq = done.value ? done.value.syncSeq : undefined;
+            if (body.restore) UNDO.delete(undoKey(hit.session, targetSeq, ii));
+            else if (!UNDO.has(undoKey(hit.session, targetSeq, ii))) {
+              UNDO.set(undoKey(hit.session, targetSeq, ii), {
+                text: before, kind: 'user', field: 'text', via: 'inbox', messageSeq: syncSeq,
+                blockIndex: ii, anchorSeq: done.lastSeq,
+              });
             }
-            const msg = syncSeq >= 0 ? hit.events.find((e) => e.seq === syncSeq && e.type === 'user/message') : null;
-            if (msg && msg.data) {
-              if (!Array.isArray(msg.data.content)) msg.data.content = [];
-              const mi = msg.data.content.findIndex((b) => b.type === 'text');
-              if (mi >= 0) msg.data.content[mi].text = newText;
-              else msg.data.content.push({ type: 'text', text: newText });
-            }
-            const done = await commitLog(ctx, hit.session, hit.file, hit.events);
-            if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, ii));
-            else if (!UNDO.has(undoKey(hit.session, hit.seq, ii))) UNDO.set(undoKey(hit.session, hit.seq, ii), { text: before, kind: 'user', field: 'text', via: 'inbox', messageSeq: syncSeq >= 0 ? syncSeq : undefined, blockIndex: ii, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
-            return send(res, 200, { ok: true, ...reportInbox, events: done.count, direct: !!done.direct, diag: DIAG.last });
+            return send(res, 200, {
+              ok: true, ...reportInbox, before: before.slice(0, 60),
+              events: done.count, direct: !!done.direct, mode: done.mode, diag: DIAG.last,
+            });
           }
 
-          let target = null;
-          let report;
-          let purgeOld = null, freshRef = null;
-          let restorable = null;
+
+          // 图片与文字：先做只读校验/干跑；真正写入时再按 seq 在最新日志上核对并应用。
+          let purgeOld = null;
+          let freshRef = null;
+          let nextAttachment = null;
+          let imageIndex = 0;
+          let oldAttId = '';
+          let textWant = '';
+          let textIdx = -1;
+          let textBefore = '';
           if (kind === 'image') {
-            const blocks = (hit.event.data.content || []).filter((b) => b.type === 'image');
-            const ii = Number.isInteger(body.imageIndex) ? body.imageIndex : 0;
-            if (!blocks[ii]) return send(res, 409, { ok: false, error: smsg(body, 'noImageIndex', ii) });
-            const att = blocks[ii].attachment || {};
+            if (hit.event.type !== 'user/message') return send(res, 409, { ok: false, error: smsg(body, 'changed') });
+            const blocksNow = (hit.event.data.content || []).filter((b) => b && b.type === 'image');
+            imageIndex = Number.isInteger(body.imageIndex) ? body.imageIndex : 0;
+            if (!blocksNow[imageIndex]) return send(res, 409, { ok: false, error: smsg(body, 'noImageIndex', imageIndex) });
+            const att = blocksNow[imageIndex].attachment || {};
+            oldAttId = String(att.attachmentId || '');
             if (body.field !== 'replace') return send(res, 400, { ok: false, error: smsg(body, 'onlyReplace') });
-            {
-              const inp = body.image || {};
-              const buf = Buffer.from(String(inp.base64 || ''), 'base64');
-              if (!buf.length) return send(res, 400, { ok: false, error: smsg(body, 'noBytes') });
-              const atts = Reflect.get(ctx, 'attachments');
-              if (!atts || typeof atts.saveImage !== 'function') return send(res, 500, { ok: false, error: smsg(body, 'noAttachments') });
-              // 干跑不该落盘：先报告，再决定要不要存新图
-              if (body.dry) return send(res, 200, {
-                ok: true, dry: true, session: hit.session, seq: hit.seq, kind, imageIndex: ii,
-                before: String(att.name || att.attachmentId).slice(0, 60), willPurgeOld: String(att.attachmentId || ''),
-              });
-              let ref;
-              try { ref = await atts.saveImage({ data: buf, mediaType: String(inp.mediaType || 'image/png'), name: String(inp.name || att.name || 'image') }); }
-              catch (e) { return send(res, 400, { ok: false, error: smsg(body, 'saveFailed', (e && e.message ? e.message : e)) }); }
-              freshRef = ref;
-              purgeOld = att;
-              report = { session: hit.session, seq: hit.seq, kind, imageIndex: ii, before: String(att.name || att.attachmentId).slice(0, 60), newRef: String(ref.attachmentId) };
-              const nextAttachment = { attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height, ...(ref.name === undefined ? {} : { name: ref.name }) };
-              blocks[ii].attachment = nextAttachment;
-              report.inboxCopies = mirrorInboxImage(hit.events, hit.event.data, att.attachmentId, nextAttachment, ii);
-            }
+            const inp = body.image || {};
+            const buf = Buffer.from(String(inp.base64 || ''), 'base64');
+            if (!buf.length) return send(res, 400, { ok: false, error: smsg(body, 'noBytes') });
+            const atts = Reflect.get(ctx, 'attachments');
+            if (!atts || typeof atts.saveImage !== 'function') return send(res, 500, { ok: false, error: smsg(body, 'noAttachments') });
+            // 干跑不该落盘：先报告，再决定要不要存新图
+            if (body.dry) return send(res, 200, {
+              ok: true, dry: true, session: hit.session, seq: targetSeq, kind, imageIndex,
+              before: String(att.name || att.attachmentId).slice(0, 60), willPurgeOld: oldAttId,
+            });
+            let ref;
+            try { ref = await atts.saveImage({ data: buf, mediaType: String(inp.mediaType || 'image/png'), name: String(inp.name || att.name || 'image') }); }
+            catch (e) { return send(res, 400, { ok: false, error: smsg(body, 'saveFailed', (e && e.message ? e.message : e)) }); }
+            freshRef = ref;
+            purgeOld = att;
+            nextAttachment = { attachmentId: ref.attachmentId, mediaType: ref.mediaType, bytes: ref.bytes, width: ref.width, height: ref.height, ...(ref.name === undefined ? {} : { name: ref.name }) };
           } else {
             const spec = KINDS[kind];
-            const want = kind === 'assistant' && body.field === 'reasoning' ? 'reasoning' : 'text';
-            const blocks = spec.blocks(hit.event);
-            const idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b.type === want);
-            if (idx < 0 || !blocks[idx] || blocks[idx].type !== want) return send(res, 409, { ok: false, error: smsg(body, 'noWant', want) });
-            const before = String(blocks[idx].text ?? '');
-            report = { session: hit.session, seq: hit.seq, kind, blockIndex: idx, field: want, before: before.slice(0, 60) };
-            if (body.dry) return send(res, 200, { ok: true, dry: true, ...report, beforeFull: before.slice(0, 4000) });
-            target = { block: blocks[idx], field: 'text' };
-            restorable = { text: before, kind, field: want, blockIndex: idx };
+            textWant = kind === 'assistant' && body.field === 'reasoning' ? 'reasoning' : 'text';
+            const blocksNow = spec.blocks(hit.event);
+            textIdx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocksNow.findIndex((b) => b.type === textWant);
+            if (textIdx < 0 || !blocksNow[textIdx] || blocksNow[textIdx].type !== textWant) {
+              return send(res, 409, { ok: false, error: smsg(body, 'noWant', textWant) });
+            }
+            textBefore = String(blocksNow[textIdx].text ?? '');
+            if (body.dry) return send(res, 200, {
+              ok: true, dry: true, session: hit.session, seq: targetSeq, kind,
+              blockIndex: textIdx, field: textWant, before: textBefore.slice(0, 60), beforeFull: textBefore.slice(0, 4000),
+            });
           }
 
-          if (target && target.block) {
-            const isReason = restorable && restorable.field === 'reasoning';
-            const nextText = String(body.newText ?? '');
-            target.block[target.field] = isReason && nextText.trim() === '' ? '\u200b' : nextText;
-          }
+
+          const newText = String(body.newText ?? '');
           let done;
           try {
-            done = await commitLog(ctx, hit.session, hit.file, hit.events);
+            done = await commitLog(ctx, hit.session, hit.file, (events) => {
+              const ev = events.find((e) => e.seq === targetSeq);
+              if (!ev) throw editFail(404, smsg(body, 'notFound'));
+              if (kind === 'image') {
+                if (ev.type !== 'user/message' || !ev.data) throw editFail(409, smsg(body, 'changed'));
+                const imgs = (Array.isArray(ev.data.content) ? ev.data.content : []).filter((b) => b && b.type === 'image');
+                const block = imgs[imageIndex];
+                if (!block) throw editFail(409, smsg(body, 'noImageIndex', imageIndex));
+                const curAtt = block.attachment || {};
+                if (oldAttId && String(curAtt.attachmentId || '') !== oldAttId) throw editFail(409, smsg(body, 'changed'));
+                const before = String(curAtt.name || curAtt.attachmentId || '');
+                block.attachment = { ...nextAttachment };
+                const copies = mirrorInboxImage(events, ev.data, oldAttId || curAtt.attachmentId, nextAttachment, imageIndex);
+                return { before, inboxCopies: copies };
+              }
+              const spec = KINDS[kind];
+              const blocks = spec.blocks(ev);
+              if (!Array.isArray(blocks)) throw editFail(409, smsg(body, 'noBlock'));
+              const idx = Number.isInteger(body.blockIndex) ? body.blockIndex : blocks.findIndex((b) => b && b.type === textWant);
+              if (idx < 0 || !blocks[idx] || blocks[idx].type !== textWant) throw editFail(409, smsg(body, 'noWant', textWant));
+              const before = String(blocks[idx].text ?? '');
+              const isReason = kind === 'assistant' && textWant === 'reasoning';
+              blocks[idx].text = isReason && newText.trim() === '' ? ZW : newText;
+              return { before, blockIndex: idx };
+            }, { lang: body.lang });
           } catch (e) {
             // 写失败：新存的图成了孤儿，能删就删
-            if (freshRef) { try { dropIfUnused(ctx, freshRef, '新图', body.lang); } catch {} }
+            if (freshRef) { try { dropIfUnused(ctx, freshRef, '新图', body.lang); } catch (_) {} }
             throw e;
           }
+
           let purged = null;
-          if (purgeOld && String(purgeOld.attachmentId) !== String(report.newRef || '')) {
+          if (purgeOld && String(purgeOld.attachmentId) !== String((freshRef && freshRef.attachmentId) || '')) {
             purged = dropIfUnused(ctx, purgeOld, '旧图', body.lang);
           }
-          if (restorable) {
-            if (body.restore) UNDO.delete(undoKey(hit.session, hit.seq, restorable.blockIndex));
-            else if (!UNDO.has(undoKey(hit.session, hit.seq, restorable.blockIndex))) UNDO.set(undoKey(hit.session, hit.seq, restorable.blockIndex), { ...restorable, session: hit.session, seq: hit.seq, anchorSeq: hit.events.at(-1) && hit.events.at(-1).seq });
+          const value = done.value || {};
+          if (kind === 'image') {
+            const report = {
+              session: hit.session, seq: targetSeq, kind, imageIndex,
+              before: String(value.before || '').slice(0, 60),
+              newRef: String(freshRef.attachmentId),
+              inboxCopies: value.inboxCopies || 0,
+            };
+            return send(res, 200, {
+              ok: true, ...report, purged, events: done.count,
+              direct: !!done.direct, mode: done.mode, diag: DIAG.last,
+            });
           }
-          return send(res, 200, { ok: true, ...report, purged, events: done.count, direct: !!done.direct, diag: DIAG.last });
+          const idx = Number.isInteger(value.blockIndex) ? value.blockIndex : textIdx;
+          const before = typeof value.before === 'string' ? value.before : textBefore;
+          const restorable = { text: before, kind, field: textWant, blockIndex: idx };
+          if (body.restore) UNDO.delete(undoKey(hit.session, targetSeq, idx));
+          else if (!UNDO.has(undoKey(hit.session, targetSeq, idx))) {
+            UNDO.set(undoKey(hit.session, targetSeq, idx), { ...restorable, session: hit.session, seq: targetSeq, anchorSeq: done.lastSeq });
+          }
+          return send(res, 200, {
+            ok: true, session: hit.session, seq: targetSeq, kind, blockIndex: idx, field: textWant,
+            before: before.slice(0, 60), purged, events: done.count,
+            direct: !!done.direct, mode: done.mode, diag: DIAG.last,
+          });
         }
+
         return send(res, 404, { ok: false, error: smsg(null, 'noRoute', url.pathname) });
       } catch (e) {
-        return send(res, 500, { ok: false, error: String(e && e.message ? e.message : e) });
+        const code = e && Number.isInteger(e.statusCode) ? e.statusCode : 500;
+        return send(res, code, { ok: false, error: String(e && e.message ? e.message : e) });
       }
     },
   }), 'dsh-message-amend: routes');

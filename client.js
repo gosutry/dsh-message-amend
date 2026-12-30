@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Enter 保存 · Esc 关闭',
         restore: '还原', restoreTitleDraft: '还原成发消息之前的内容（丢弃所有保存的草稿）', restoreTitleLocal: '恢复成编辑之前的内容',
         close: '关闭', closeTitle: '不保存，退出编辑',
-        save: '保存', saveTitle: '写入会话日志（重启 DSH 后生效）',
+        save: '保存', saveTitle: '写入会话日志并同步当前会话',
         already: '已经是编辑前的内容', restored: '已还原成编辑前的内容',
         cantOpen: '打不开这条内容：', failed: '失败：', restoreFailed: '还原失败：',
         cantReadImage: '读不到这张图',
@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Enter to save · Esc to close',
         restore: 'Restore', restoreTitleDraft: 'Restore the content before sending (discard all saved drafts)', restoreTitleLocal: 'Restore the content before editing',
         close: 'Close', closeTitle: 'Discard changes and leave editing',
-        save: 'Save', saveTitle: 'Write to the session log (takes effect after DSH restarts)',
+        save: 'Save', saveTitle: 'Write to the session log and sync the live session',
         already: 'Already the content before editing', restored: 'Restored the content before editing',
         cantOpen: 'Cannot open this content: ', failed: 'Failed: ', restoreFailed: 'Restore failed: ',
         cantReadImage: 'Cannot read this image',
@@ -74,7 +74,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Enter para guardar · Esc para cerrar',
         restore: 'Restaurar', restoreTitleDraft: 'Restaurar el contenido anterior al envío (descartar todos los borradores guardados)', restoreTitleLocal: 'Restaurar el contenido anterior a la edición',
         close: 'Cerrar', closeTitle: 'Descartar cambios y salir de la edición',
-        save: 'Guardar', saveTitle: 'Escribir en el registro de la sesión (se aplica tras reiniciar DSH)',
+        save: 'Guardar', saveTitle: 'Escribir en el registro de la sesión y sincronizar la sesión activa',
         already: 'Ya es el contenido anterior a la edición', restored: 'Contenido anterior a la edición restaurado',
         cantOpen: 'No se puede abrir este contenido: ', failed: 'Error: ', restoreFailed: 'Error al restaurar: ',
         cantReadImage: 'No se puede leer esta imagen',
@@ -94,7 +94,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Entrée pour enregistrer · Échap pour fermer',
         restore: 'Restaurer', restoreTitleDraft: 'Restaurer le contenu d’avant l’envoi (supprimer tous les brouillons enregistrés)', restoreTitleLocal: 'Restaurer le contenu d’avant la modification',
         close: 'Fermer', closeTitle: 'Abandonner les modifications et quitter la modification',
-        save: 'Enregistrer', saveTitle: 'Écrire dans le journal de session (effectif après redémarrage de DSH)',
+        save: 'Enregistrer', saveTitle: 'Écrire dans le journal de session et synchroniser la session active',
         already: 'C’est déjà le contenu d’avant la modification', restored: 'Contenu d’avant la modification restauré',
         cantOpen: 'Impossible d’ouvrir ce contenu : ', failed: 'Échec : ', restoreFailed: 'Échec de la restauration : ',
         cantReadImage: 'Impossible de lire cette image',
@@ -114,7 +114,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Enter で保存 · Esc で閉じる',
         restore: '元に戻す', restoreTitleDraft: '送信前の内容に戻す（保存した下書きはすべて破棄）', restoreTitleLocal: '編集前の内容に戻す',
         close: '閉じる', closeTitle: '保存せずに編集を終了',
-        save: '保存', saveTitle: 'セッションログに書き込む（DSH の再起動後に反映）',
+        save: '保存', saveTitle: 'セッションログに書き込み、現在のセッションにも反映',
         already: 'すでに編集前の内容です', restored: '編集前の内容に戻しました',
         cantOpen: 'この内容を開けません：', failed: '失敗：', restoreFailed: '復元に失敗：',
         cantReadImage: 'この画像を読み取れません',
@@ -134,7 +134,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Enter para salvar · Esc para fechar',
         restore: 'Restaurar', restoreTitleDraft: 'Restaurar o conteúdo antes do envio (descartar todos os rascunhos salvos)', restoreTitleLocal: 'Restaurar o conteúdo antes da edição',
         close: 'Fechar', closeTitle: 'Descartar alterações e sair da edição',
-        save: 'Salvar', saveTitle: 'Gravar no registro da sessão (vale após reiniciar o DSH)',
+        save: 'Salvar', saveTitle: 'Gravar no registro da sessão e sincronizar a sessão ativa',
         already: 'Já é o conteúdo antes da edição', restored: 'Conteúdo antes da edição restaurado',
         cantOpen: 'Não foi possível abrir este conteúdo: ', failed: 'Falha: ', restoreFailed: 'Falha ao restaurar: ',
         cantReadImage: 'Não foi possível ler esta imagem',
@@ -154,7 +154,7 @@ window.__ModuleLoader__.load({
         hint: 'Ctrl+Enter — сохранить · Esc — закрыть',
         restore: 'Восстановить', restoreTitleDraft: 'Вернуть содержимое до отправки (удалить все сохранённые черновики)', restoreTitleLocal: 'Вернуть содержимое до редактирования',
         close: 'Закрыть', closeTitle: 'Не сохранять и выйти из редактирования',
-        save: 'Сохранить', saveTitle: 'Записать в журнал сессии (вступит в силу после перезапуска DSH)',
+        save: 'Сохранить', saveTitle: 'Записать в журнал сессии и синхронизировать текущую сессию',
         already: 'Это уже содержимое до редактирования', restored: 'Содержимое до редактирования восстановлено',
         cantOpen: 'Не удалось открыть это содержимое: ', failed: 'Ошибка: ', restoreFailed: 'Ошибка восстановления: ',
         cantReadImage: 'Не удалось прочитать это изображение',
@@ -174,7 +174,7 @@ window.__ModuleLoader__.load({
         hint: 'Strg+Enter zum Speichern · Esc zum Schließen',
         restore: 'Wiederherstellen', restoreTitleDraft: 'Inhalt vor dem Senden wiederherstellen (alle gespeicherten Entwürfe verwerfen)', restoreTitleLocal: 'Inhalt vor dem Bearbeiten wiederherstellen',
         close: 'Schließen', closeTitle: 'Nicht speichern und Bearbeitung verlassen',
-        save: 'Speichern', saveTitle: 'In das Sitzungsprotokoll schreiben (wirksam nach DSH-Neustart)',
+        save: 'Speichern', saveTitle: 'In das Sitzungsprotokoll schreiben und die laufende Sitzung synchronisieren',
         already: 'Ist bereits der Inhalt vor dem Bearbeiten', restored: 'Inhalt vor dem Bearbeiten wiederhergestellt',
         cantOpen: 'Dieser Inhalt kann nicht geöffnet werden: ', failed: 'Fehler: ', restoreFailed: 'Wiederherstellung fehlgeschlagen: ',
         cantReadImage: 'Dieses Bild kann nicht gelesen werden',
@@ -849,54 +849,41 @@ window.__ModuleLoader__.load({
       return btn;
     }
 
-    // 等卡片自己的正文出现。思考块那套选择器（[data-markdown-variant]）在压缩卡片上不成立，
-    // 用它等会白等满 60 帧，表现出来就是「收起时点编辑要等一秒」。
-    function waitCardBody(row) {
-      const ready = () => {
-        const b = row.querySelector && row.querySelector('[class*="compactionBody"]');
-        return !!b && String(b.textContent || '').trim().length > 0;
-      };
-      if (ready()) return Promise.resolve();
-      return new Promise((resolve) => {
-        let done = false, mo = null;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          try { if (mo) mo.disconnect(); } catch (_) {}
-          resolve();
-        };
-        try {
-          // 纯事件：只认 DOM 变化，不按帧数兜底
-          mo = new MutationObserver(() => { if (ready()) finish(); });
-          mo.observe(row, { childList: true, subtree: true, characterData: true, attributes: true });
-        } catch (_) { finish(); }
-      });
-    }
-
-    // 压缩卡片：先展开拿到正文，再按正文向宿主要「日志里的原文」
-    async function editCheckpointRow(row) {
-      const head = row.querySelector('[class*="compactionButton"]');
-      let bodyEl = row.querySelector('[class*="compactionBody"]');
-      // 取原文和展开并行：/read 按卡片顺序定位，不依赖展开后的文字
-      const readP = post('/read', { kind: 'checkpoint', session: sessionOf(row), text: textOf(bodyEl).slice(0, 120), checkpointIndex: checkpointIndexOf(row) });
-      if (!bodyEl && head && typeof head.click === 'function') {
-        try { head.click(); await waitCardBody(row); } catch (_) {}
-        bodyEl = row.querySelector('[class*="compactionBody"]');
+    // 压缩卡片：0.4.0 起卡片里不再渲染正文，只留一个带 data-compaction-seq 的按钮；
+    // 摘要正文在右侧栏。所以只要有按钮就能编辑：优先用 data-compaction-seq 精确定位，
+    // 旧版有 compactionBody 时继续用正文 + 卡片顺序兜底。
+    async function editCheckpointRow(row, btn) {
+      const seqHost = (row.querySelector && row.querySelector('[data-compaction-seq]'))
+        || (row.hasAttribute && row.hasAttribute('data-compaction-seq') ? row : null);
+      const seqRaw = seqHost ? seqHost.getAttribute('data-compaction-seq') : null;
+      const seqNum = seqRaw === null || seqRaw === '' ? NaN : Number(seqRaw);
+      const seq = Number.isInteger(seqNum) ? seqNum : undefined;
+      const bodyEl = row.querySelector ? row.querySelector('[class*="compactionBody"]') : null;
+      const head = row.querySelector ? row.querySelector('[class*="compactionButton"]') : null;
+      const ask = { kind: 'checkpoint', session: sessionOf(row) };
+      if (seq !== undefined) ask.seq = seq;
+      else {
+        ask.text = textOf(bodyEl).slice(0, 120);
+        ask.checkpointIndex = checkpointIndexOf(row);
       }
-      const beforeBody = textOf(bodyEl);
-      const got = await readP;
+      const got = await post('/read', ask);
       if (!got || got.ok !== true) { toast(T('cantOpen') + ((got && got.error) || T('unknown')), true); return; }
       showNotices(got);
-      // 和其它编辑一样：内存草稿 + 「还原」写回打开时的原文
-      const draftKey = [got.session || '', 'checkpoint', checkpointIndexOf(row)].join('|');
+      const cardIndex = checkpointIndexOf(row);
+      const draftKey = [got.session || '', 'checkpoint', got.seq !== undefined ? got.seq : cardIndex].join('|');
       const original = typeof got.text === 'string' ? got.text : '';
       const init = DRAFTS.has(draftKey) ? DRAFTS.get(draftKey) : original;
+      const beforeBody = bodyEl ? textOf(bodyEl) : '';
       const paintCard = (text) => {
-        const body = row.querySelector('[class*="compactionBody"]');
+        const body = row.querySelector ? row.querySelector('[class*="compactionBody"]') : null;
+        if (!body) return;
         const el = cardTextEl(body);
         if (el) { try { el.textContent = text; el.style.whiteSpace = 'pre-wrap'; } catch (_) {} }
       };
-      overEditor(bodyEl || head || row, init, T('hint'), async (next) => {
+      const bar = btn && btn.parentElement && btn.parentElement.getAttribute
+        && btn.parentElement.getAttribute('data-msg-amend-card') === 'checkpoint' ? btn.parentElement : null;
+      const anchor = bodyEl || bar || btn || head || row;
+      overEditor(anchor, init, T('hint'), async (next) => {
         const prev = DRAFTS.get(draftKey);
         DRAFTS.set(draftKey, next);
         const res = await post('/edit', { kind: 'checkpoint', session: got.session, seq: got.seq, newText: next });
@@ -918,11 +905,11 @@ window.__ModuleLoader__.load({
         DRAFTS.delete(draftKey);
         closeEditor();
         const shown = typeof res.body === 'string' ? res.body : got.undo;
-        if (beforeBody) SAVED_PAINT.set(normText(beforeBody), shown);
         paintCard(shown);
         toast(T('restored'));
       });
     }
+
 
     // 换图与其它编辑键共用同一思路：新内容先记在本页内存，React 重画后由 inject() 再补回 DOM。
     // 键 = 会话 + 用户消息锚点 + 第几张图；只在本页有效，刷新后由宿主日志恢复。
@@ -1093,26 +1080,44 @@ window.__ModuleLoader__.load({
           });
         }
         // 5. 压缩卡片：改的是模型读的检查点，同时同步界面那份
-        for (const row of scope.querySelectorAll('[class*="compactionRow"]')) {
+        const compactionRows = [...scope.querySelectorAll('[class*="compactionRow"]')];
+        const compactionRowSet = new Set(compactionRows);
+        // 清掉已不对应现存卡片的旧动作行（React 换节点后遗留）
+        for (const oldBar of scope.querySelectorAll('[data-msg-amend-card="checkpoint"]')) {
+          if (!oldBar._msgAmendRow || !compactionRowSet.has(oldBar._msgAmendRow)) {
+            try { oldBar.remove(); } catch (_) {}
+          }
+        }
+        for (const row of compactionRows) {
           repaintCheckpoint(row);
-          // 其它键都挂在消息节点的动作行里；压缩卡片是个独立组件，把动作行挂在卡片外面，
-          // 才和「编辑回复」「编辑思考」一样出现在卡片下方，而不是被塞进卡片内部。
+          // 每张压缩卡片单独一行动作条，紧跟在卡片后面；旧版 DSH 的卡片正文若存在，
+          // editCheckpointRow 仍会以正文为锚点，新版没有 compactionBody 时以动作条为锚点。
           const host = row.parentElement || row;
-          let bar = host.querySelector('[data-msg-amend-card="checkpoint"]');
+          let bar = null;
+          for (const c of host.children) {
+            if (c && c.getAttribute && c.getAttribute('data-msg-amend-card') === 'checkpoint' && c._msgAmendRow === row) { bar = c; break; }
+          }
           if (!bar) {
             bar = document.createElement('div');
             bar.setAttribute('data-msg-amend-card', 'checkpoint');
             bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start;align-items:center;width:100%;margin-top:4px';
-            try { host.appendChild(bar); } catch (_) { continue; }
+            try { row.insertAdjacentElement('afterend', bar); } catch (_) { try { host.appendChild(bar); } catch (_) { continue; } }
           }
+          bar._msgAmendRow = row;
           const existing = bar.querySelector('[' + KIND + '="checkpoint"]');
           if (existing) { setCheckpointButton(existing); continue; }
           const btn = mkButton(T('editCheckpoint'), T('checkpointTitle'));
           btn.setAttribute(KIND, 'checkpoint');
           btn.style.margin = '0';
-          btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); editCheckpointRow(row); });
+          btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const curRow = bar._msgAmendRow && bar._msgAmendRow.isConnected ? bar._msgAmendRow : row;
+            if (curRow && curRow.isConnected) editCheckpointRow(curRow, btn);
+          });
           bar.appendChild(btn);
         }
+
       } catch (err) {
         try { console.warn('[dsh-message-amend] inject failed', err); } catch (_) {}
       }
@@ -1137,8 +1142,8 @@ window.__ModuleLoader__.load({
             if (!n || n.nodeType !== 1) return false;
             if (n.hasAttribute && (n.hasAttribute(MARK) || n.hasAttribute(IMG) || n.hasAttribute(BOX))) return false;
             if (n.closest && n.closest('[' + BOX + ']')) return false;
-            if (n.matches && n.matches('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments]')) return true;
-            if (n.querySelector && n.querySelector('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments]')) return true;
+            if (n.matches && n.matches('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments],[class*="compactionRow"],[data-compaction-seq]')) return true;
+            if (n.querySelector && n.querySelector('[data-chat-turn],[data-message-bubble],[data-chat-group-part],[data-message-attachments],[class*="compactionRow"],[data-compaction-seq]')) return true;
             // 图片画廊是异步挂载的：图片本身不带上表选择器，但它的祖先在消息轮次里
             if (n.isConnected && n.matches && n.matches('img') && n.closest && n.closest('[data-chat-turn]')) return true;
             if (n.isConnected && n.querySelector && n.querySelector('img') && n.closest && n.closest('[data-chat-turn]')) return true;
@@ -1169,7 +1174,7 @@ window.__ModuleLoader__.load({
             }
           }
         });
-        mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'data-expanded'] });
+        mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded', 'data-expanded', 'data-compaction-seq'] });
         // DSH 切语言时只改 documentElement.lang；跟着把已有按钮的文案刷新一遍
         try {
           const langMo = new MutationObserver(() => schedule());
